@@ -1,146 +1,332 @@
-/* EduGM Investor Management & Shareholder Governance Portal */
-(() => {
+/* EduGM Investor Management & Shareholder Governance Portal – App Bootstrap & Router */
+(function (root) {
   'use strict';
 
-  const cfg = window.EDUGM_CONFIG || {};
-  const gov = cfg.governance || {
-    ownerDefaultSharePct: 60,
-    investorPoolMaxPct: 40,
-    proposalSupportMinPct: 30,
-    ownerCandidateMinSharePct: 25,
-    equityFundingTargetInr: 1000000
-  };
+  const E = root.EduGM;
+  const cfg = root.EDUGM_CONFIG || {};
+  const $ = (id) => document.getElementById(id);
 
-  // Initialize Firebase
-  let auth = null;
-  let db = null;
-  let storage = null;
   let firebaseReady = false;
+  let currentTab = 'overview';
+  let inviteToken = new URLSearchParams(window.location.search).get('invite') || null;
+  let activeInviteData = null;
+  let isSubmittingApplication = false;
 
   try {
-    if (cfg.firebase && cfg.firebase.apiKey && !cfg.firebase.apiKey.startsWith('REPLACE_')) {
+    if (cfg.firebase && cfg.firebase.apiKey && !String(cfg.firebase.apiKey).startsWith('REPLACE_')) {
       firebase.initializeApp(cfg.firebase);
-      auth = firebase.auth();
-      db = firebase.firestore();
-      storage = firebase.storage();
+      E.ctx.auth = firebase.auth();
+      E.ctx.db = firebase.firestore();
+      E.ctx.storage = firebase.storage();
       firebaseReady = true;
     }
   } catch (err) {
-    console.error('Firebase init error:', err);
+    console.error('Firebase initialization error:', err);
   }
 
-  // Application State
-  const state = {
-    user: null,
-    profile: null,
-    activeTab: 'overview',
-    inviteToken: new URLSearchParams(window.location.search).get('invite') || null
-  };
-
-  // DOM Elements
-  const $ = (id) => document.getElementById(id);
+  const loadingView = $('loading-view');
   const authView = $('auth-view');
   const appView = $('application-view');
   const portalView = $('portal-view');
-  const pageBody = $('page-body');
   const pageTitle = $('page-title');
+  const pageSubtitle = $('page-subtitle');
+  const pageBody = $('page-body');
+  const sidebar = $('sidebar');
+  const sidebarBackdrop = $('sidebar-backdrop');
   const sidebarNav = $('sidebar-nav');
-  const modalBackdrop = $('modal-backdrop');
-  const modalTitle = $('modal-title');
-  const modalBody = $('modal-body');
 
-  function showToast(msg) {
-    const t = $('toast');
-    t.textContent = msg;
-    t.classList.remove('hidden');
-    setTimeout(() => t.classList.add('hidden'), 3500);
+  function showOnly(viewEl) {
+    [loadingView, authView, appView, portalView].forEach(v => v.classList.add('hidden'));
+    viewEl.classList.remove('hidden');
   }
 
-  function openModal(title, html) {
-    modalTitle.textContent = title;
-    modalBody.innerHTML = html;
-    modalBackdrop.classList.remove('hidden');
+  function closeSidebar() {
+    sidebar.classList.remove('open');
+    sidebarBackdrop.classList.remove('open');
   }
-
-  function closeModal() {
-    modalBackdrop.classList.add('hidden');
-    modalBody.innerHTML = '';
-  }
-
-  $('modal-close-btn').addEventListener('click', closeModal);
-  modalBackdrop.addEventListener('click', (e) => {
-    if (e.target === modalBackdrop) closeModal();
-  });
 
   $('mobile-menu-btn').addEventListener('click', () => {
-    $('sidebar').classList.toggle('open');
+    sidebar.classList.toggle('open');
+    sidebarBackdrop.classList.toggle('open');
+  });
+  sidebarBackdrop.addEventListener('click', closeSidebar);
+  $('modal-close-btn').addEventListener('click', E.closeModal);
+  $('modal-backdrop').addEventListener('click', (e) => {
+    if (e.target === $('modal-backdrop')) E.closeModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') E.closeModal();
   });
 
-  function formatINR(n) {
-    return '₹' + Number(n || 0).toLocaleString('en-IN');
+  // Navigation Maps
+  function getNavConfig(role) {
+    if (role === 'owner') {
+      return [
+        { section: 'Dashboard', items: [
+          { id: 'overview', icon: '◻', label: 'Owner Overview', sub: 'Portfolio, pool & recent audit activity' },
+          { id: 'applications', icon: '◎', label: 'Applications & Invites', sub: '9-stage verification & activation pipeline' }
+        ]},
+        { section: 'Capital & Legal', items: [
+          { id: 'shareholding', icon: '◷', label: 'Shareholding & Pool', sub: 'Cap table, 60/40 reserve & adjustments' },
+          { id: 'investments', icon: '₹', label: 'Investment Ledger', sub: 'Equity, loan, donation & reversal history' },
+          { id: 'agreements', icon: '▤', label: 'Agreements & Fast Sign', sub: 'Upload & track CodeBihin Intra Fast Sign' },
+          { id: 'withdrawals', icon: '⇄', label: 'Withdrawals', sub: 'Review & record manual repayments' }
+        ]},
+        { section: 'Governance', items: [
+          { id: 'voting', icon: '✓', label: 'Voting & Governance', sub: 'Proposals, removal votes & elections' },
+          { id: 'notices', icon: '◉', label: 'Notices', sub: 'Broadcast announcements to shareholders' },
+          { id: 'messages', icon: '✉', label: 'Private Messages', sub: '1-to-1 threads with shareholders' }
+        ]},
+        { section: 'Administration', items: [
+          { id: 'security', icon: '⚿', label: 'Security & Controls', sub: 'Freezes, permissions & governance rules' },
+          { id: 'audit', icon: '≡', label: 'Audit Trail', sub: 'Append-only compliance history' }
+        ]}
+      ];
+    }
+    if (['investor', 'board_member'].includes(role)) {
+      return [
+        { section: 'My Portal', items: [
+          { id: 'overview', icon: '◻', label: 'My Overview', sub: 'Verified investment, equity & checklist' },
+          { id: 'investments', icon: '₹', label: 'My Investments', sub: 'Equity, loan, donation & history' },
+          { id: 'agreements', icon: '▤', label: 'Agreements & Fast Sign', sub: 'Read & sign agreements securely' }
+        ]},
+        { section: 'Governance', items: [
+          { id: 'voting', icon: '✓', label: 'Voting & Governance', sub: 'Proposals, removal votes & elections' },
+          { id: 'withdrawals', icon: '⇄', label: 'Withdrawals', sub: 'Submit & track withdrawal requests' }
+        ]},
+        { section: 'Communication', items: [
+          { id: 'notices', icon: '◉', label: 'Owner Notices', sub: 'Official portal announcements' },
+          { id: 'messages', icon: '✉', label: 'Private Messages', sub: 'Direct 1-to-1 thread with Owner' },
+          { id: 'profile', icon: '◔', label: 'Profile & Status', sub: 'Contact details, status & permissions' }
+        ]}
+      ];
+    }
+    return [
+      { section: 'Onboarding', items: [
+        { id: 'status', icon: '◎', label: 'Application Status', sub: 'Track your verification progress' }
+      ]}
+    ];
   }
 
-  function statusBadge(status) {
-    const s = String(status || '').toLowerCase();
-    if (['account activated', 'investment verified', 'active', 'signed', 'approved', 'passed', 'repaid'].includes(s)) {
-      return `<span class="badge badge-green">${status}</span>`;
+  function findNavItem(role, tabId) {
+    for (const grp of getNavConfig(role)) {
+      const match = grp.items.find(i => i.id === tabId);
+      if (match) return match;
     }
-    if (['rejected', 'suspended', 'frozen', 'expired'].includes(s)) {
-      return `<span class="badge badge-red">${status}</span>`;
-    }
-    if (['under investigation', 'additional information required', 'pending', 'investment pending', 'gathering_support'].includes(s)) {
-      return `<span class="badge badge-amber">${status}</span>`;
-    }
-    return `<span class="badge badge-blue">${status}</span>`;
+    return null;
   }
 
-  async function logAudit(action, targetUid, details) {
-    if (!db || !state.user) return;
-    await db.collection('audit_logs').add({
-      action,
-      actor_uid: state.user.uid,
-      actor_email: state.user.email || '',
-      target_uid: targetUid || null,
-      details: details || {},
-      created_at: firebase.firestore.FieldValue.serverTimestamp()
+  function renderSidebar() {
+    const role = (E.ctx.profile && E.ctx.profile.role) || 'applicant';
+    const sections = getNavConfig(role);
+    sidebarNav.innerHTML = sections.map(sec => `
+      <div class="sidebar-section-label">${E.escapeHtml(sec.section)}</div>
+      ${sec.items.map(item => `
+        <button class="nav-item ${currentTab === item.id ? 'active' : ''}" data-tab="${item.id}" type="button">
+          <span class="nav-item-main"><span class="nav-icon">${item.icon}</span><span>${E.escapeHtml(item.label)}</span></span>
+        </button>
+      `).join('')}
+    `).join('');
+
+    sidebarNav.querySelectorAll('.nav-item').forEach(btn => {
+      btn.addEventListener('click', () => {
+        navigate(btn.dataset.tab);
+        closeSidebar();
+      });
     });
   }
 
-  // Handle Invite Link View
-  function showApplicationFormIfInvited() {
-    if (state.inviteToken) {
-      authView.classList.add('hidden');
-      portalView.classList.add('hidden');
-      appView.classList.remove('hidden');
+  function renderTopbarBadges() {
+    const top = $('topbar-status');
+    const s = E.ctx.settings || {};
+    const pills = [];
+    if (s.investments_frozen) pills.push('<span class="badge badge-red">Investments Frozen</span>');
+    if (s.withdrawals_frozen) pills.push('<span class="badge badge-amber">Withdrawals Frozen</span>');
+    if (E.ctx.profile && ['owner', 'board_member', 'investor'].includes(E.ctx.profile.role)) {
+      pills.push(`<span class="badge badge-blue">Share: ${E.formatPct(E.ctx.profile.share_percentage || 0)}</span>`);
+    }
+    top.innerHTML = pills.join('');
+  }
+
+  async function navigate(tabId, subOption) {
+    E.ctx.clearCountdowns();
+    const role = (E.ctx.profile && E.ctx.profile.role) || 'applicant';
+    const found = findNavItem(role, tabId);
+    currentTab = found ? tabId : (['owner', 'board_member', 'investor'].includes(role) ? 'overview' : 'status');
+    window.location.hash = currentTab;
+
+    renderSidebar();
+    renderTopbarBadges();
+    const meta = findNavItem(role, currentTab);
+    pageTitle.textContent = meta ? meta.label : 'Portal';
+    pageSubtitle.textContent = meta ? meta.sub : '';
+    pageBody.innerHTML = `<div class="card" style="text-align:center;"><div class="spinner"></div></div>`;
+
+    try {
+      if (E.ctx.profile?.account_status === 'suspended' || role === 'suspended' || role === 'removed') {
+        pageTitle.textContent = role === 'removed' ? 'Shareholder Role Removed' : 'Account Suspended';
+        pageBody.innerHTML = `<div class="card"><h3>${role === 'removed' ? 'Access Revoked by Governance Vote' : 'Login Temporarily Suspended'}</h3><p class="text-muted mt-1">All signed agreements, ownership history, and financial records remain permanently preserved in the portal archive.</p></div>`;
+        return;
+      }
+
+      if (role === 'owner') {
+        const ov = E.ownerViews;
+        if (currentTab === 'overview') await ov.renderOwnerOverview(pageBody);
+        else if (currentTab === 'applications') await ov.renderOwnerApplications(pageBody);
+        else if (currentTab === 'shareholding') await ov.renderShareholding(pageBody);
+        else if (currentTab === 'investments') await ov.renderOwnerInvestments(pageBody);
+        else if (currentTab === 'agreements') await ov.renderOwnerAgreements(pageBody);
+        else if (currentTab === 'withdrawals') await ov.renderOwnerWithdrawals(pageBody);
+        else if (currentTab === 'voting') await E.governance.renderGovernance(pageBody, subOption);
+        else if (currentTab === 'notices') await ov.renderOwnerNotices(pageBody);
+        else if (currentTab === 'messages') await ov.renderOwnerMessages(pageBody);
+        else if (currentTab === 'security') await ov.renderOwnerSecurity(pageBody);
+        else if (currentTab === 'audit') await ov.renderAuditTrail(pageBody);
+      } else if (['investor', 'board_member'].includes(role)) {
+        const iv = E.investorViews;
+        if (currentTab === 'overview') await iv.renderInvestorOverview(pageBody);
+        else if (currentTab === 'investments') await iv.renderInvestorInvestments(pageBody);
+        else if (currentTab === 'agreements') await iv.renderInvestorAgreements(pageBody);
+        else if (currentTab === 'voting') await E.governance.renderGovernance(pageBody, subOption);
+        else if (currentTab === 'withdrawals') await iv.renderInvestorWithdrawals(pageBody);
+        else if (currentTab === 'notices') await iv.renderInvestorNotices(pageBody);
+        else if (currentTab === 'messages') await iv.renderInvestorMessages(pageBody);
+        else if (currentTab === 'profile') await iv.renderInvestorProfile(pageBody);
+      } else {
+        await E.investorViews.renderApplicantStatus(pageBody);
+      }
+    } catch (err) {
+      console.error('View render error:', err);
+      pageBody.innerHTML = `<div class="alert alert-red"><div><strong>Error loading page:</strong> ${E.escapeHtml(err.message)}</div></div>`;
+    }
+  }
+  E.navigate = navigate;
+
+  // =========================================================
+  // INVITE LINK & APPLICATION FORM FLOW
+  // =========================================================
+  async function loadInviteApplicationView(token) {
+    showOnly(appView);
+    const badge = $('invite-badge');
+    const invalidPanel = $('invite-invalid-panel');
+    const form = $('investor-application-form');
+    const accSec = $('app-account-section');
+
+    invalidPanel.classList.add('hidden');
+    form.classList.add('hidden');
+    $('application-success-panel').classList.add('hidden');
+
+    if (!firebaseReady) {
+      badge.textContent = 'Offline';
+      invalidPanel.classList.remove('hidden');
+      $('invite-invalid-msg').textContent = 'Firebase is not configured in www/funding/config.js.';
+      return;
+    }
+
+    try {
+      const snap = await E.ctx.db.collection('invitations').doc(token).get();
+      if (!snap.exists) {
+        badge.textContent = 'Invalid Invite'; badge.className = 'badge badge-red';
+        invalidPanel.classList.remove('hidden');
+        $('invite-invalid-msg').textContent = 'No invitation matches this link. Please request a fresh invitation from the EduGM Owner.';
+        return;
+      }
+      const inv = snap.data();
+      if (inv.status !== 'Invitation Sent') {
+        badge.textContent = inv.status; badge.className = 'badge badge-amber';
+        invalidPanel.classList.remove('hidden');
+        $('invite-invalid-msg').textContent = `This invitation cannot be used (current status: ${inv.status}).`;
+        return;
+      }
+      activeInviteData = inv;
+      badge.textContent = 'Invitation Verified'; badge.className = 'badge badge-green';
+      $('app-email').value = inv.email || '';
+      $('app-full-name').value = inv.invited_name || '';
+      if (E.ctx.user) {
+        accSec.classList.add('hidden');
+        $('app-password').required = false;
+        $('app-password-confirm').required = false;
+      } else {
+        accSec.classList.remove('hidden');
+        $('app-password').required = true;
+        $('app-password-confirm').required = true;
+      }
+      form.classList.remove('hidden');
+    } catch (err) {
+      badge.textContent = 'Error'; badge.className = 'badge badge-red';
+      invalidPanel.classList.remove('hidden');
+      $('invite-invalid-msg').textContent = err.message;
     }
   }
 
-  $('back-to-login-btn').addEventListener('click', () => {
-    appView.classList.add('hidden');
-    authView.classList.remove('hidden');
-  });
-
-  // Submit Investor Application (Never grants investor privileges)
   $('investor-application-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!firebaseReady) {
-      showToast('Configure Firebase in funding/config.js to submit applications.');
-      return;
-    }
+    const errBox = $('app-form-error');
+    errBox.classList.add('hidden');
+    const submitBtn = $('app-submit-btn');
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Submitting Application…';
+    isSubmittingApplication = true;
+
     try {
-      let docUrl = '';
-      const file = $('app-doc').files[0];
-      if (file && storage) {
-        const ref = storage.ref(`applications/${Date.now()}_${file.name}`);
-        await ref.put(file);
-        docUrl = await ref.getDownloadURL();
+      const email = $('app-email').value.trim().toLowerCase();
+      const fullName = $('app-full-name').value.trim();
+      let authUser = E.ctx.user;
+      if (!authUser) {
+        const pw = $('app-password').value;
+        const pw2 = $('app-password-confirm').value;
+        if (pw.length < 6) throw new Error('Password must be at least 6 characters.');
+        if (pw !== pw2) throw new Error('Passwords do not match.');
+        const cred = await E.ctx.auth.createUserWithEmailAndPassword(email, pw);
+        authUser = cred.user;
+        E.ctx.user = authUser;
+        try { await authUser.sendEmailVerification(); } catch (_) {}
+      } else if (!authUser.emailVerified) {
+        await authUser.reload();
+        authUser = E.ctx.auth.currentUser;
+        E.ctx.user = authUser;
       }
 
-      const payload = {
-        invite_token: state.inviteToken || '',
-        applicant_uid: state.user ? state.user.uid : null,
-        full_name: $('app-full-name').value.trim(),
-        email: $('app-email').value.trim().toLowerCase(),
+      if (!authUser.emailVerified) {
+        try { await authUser.getIdToken(true); } catch (_) {}
+        errBox.textContent = `Verification email sent to ${email}. Please click the link in your inbox, then press "Submit Application" again to finalize securely.`;
+        errBox.classList.remove('hidden');
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'I Verified My Email — Submit Application';
+        isSubmittingApplication = false;
+        return;
+      }
+
+      try { await authUser.getIdToken(true); } catch (_) {}
+      const uid = authUser.uid;
+      const existingUserDoc = await E.ctx.db.collection('users').doc(uid).get();
+      if (!existingUserDoc.exists) {
+        await E.ctx.db.collection('users').doc(uid).set({
+          uid, email, full_name: fullName, display_name: fullName,
+          role: 'applicant', account_status: 'pending',
+          share_percentage: 0, verified_investment_inr: 0,
+          can_invest: false, can_withdraw: false, can_vote: false, can_create_proposals: false,
+          created_at: firebase.firestore.FieldValue.serverTimestamp(),
+          updated_at: firebase.firestore.FieldValue.serverTimestamp()
+        });
+      }
+
+      let docUrl = '';
+      let docName = '';
+      const file = $('app-doc').files[0];
+      if (file) {
+        const uploaded = await E.uploadFile(`applications/${uid}`, file);
+        docUrl = uploaded.url;
+        docName = uploaded.name;
+      }
+
+      const batch = E.ctx.db.batch();
+      const appRef = E.ctx.db.collection('applications').doc();
+      batch.set(appRef, {
+        invite_token: inviteToken || '',
+        applicant_uid: uid,
+        full_name: fullName,
+        email,
         mobile: $('app-mobile').value.trim(),
         occupation: $('app-occupation').value.trim(),
         organisation: $('app-org').value.trim(),
@@ -151,530 +337,192 @@
         purpose: $('app-purpose').value.trim(),
         additional_info: $('app-additional').value.trim(),
         document_url: docUrl,
+        document_name: docName,
         terms_accepted: $('app-terms').checked,
         status: 'Application Submitted',
-        created_at: firebase.firestore.FieldValue.serverTimestamp()
-      };
-
-      await db.collection('applications').add(payload);
-      if (state.inviteToken) {
-        await db.collection('invitations').doc(state.inviteToken).set({
-          status: 'Application Submitted',
-          submitted_at: firebase.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
-      }
-      showToast('Application submitted for Owner investigation.');
-      $('investor-application-form').reset();
-    } catch (err) {
-      showToast('Error submitting application: ' + err.message);
-    }
-  });
-
-  // Auth Listeners
-  $('login-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (!firebaseReady) {
-      $('auth-error').textContent = 'Firebase is not configured yet. Update www/funding/config.js with your Web App apiKey and appId.';
-      $('auth-error').classList.remove('hidden');
-      return;
-    }
-    try {
-      await auth.signInWithEmailAndPassword($('login-email').value.trim(), $('login-password').value);
-    } catch (err) {
-      $('auth-error').textContent = err.message;
-      $('auth-error').classList.remove('hidden');
-    }
-  });
-
-  $('logout-btn').addEventListener('click', async () => {
-    if (auth) await auth.signOut();
-  });
-
-  // Navigation Definition
-  function getNavItems(role) {
-    if (role === 'owner') {
-      return [
-        { id: 'overview', label: 'Owner Overview' },
-        { id: 'applications', label: 'Applications & Invites' },
-        { id: 'shareholding', label: 'Shareholding & Pool' },
-        { id: 'agreements', label: 'Agreements & Fast Sign' },
-        { id: 'voting', label: 'Voting & Governance' },
-        { id: 'withdrawals', label: 'Withdrawals' },
-        { id: 'security', label: 'Security & Notices' },
-        { id: 'audit', label: 'Audit Trail' }
-      ];
-    }
-    return [
-      { id: 'overview', label: 'My Overview' },
-      { id: 'investments', label: 'My Investments' },
-      { id: 'agreements', label: 'Agreements & Fast Sign' },
-      { id: 'notices', label: 'Notices & Messages' },
-      { id: 'voting', label: 'Voting & Governance' },
-      { id: 'withdrawals', label: 'Withdrawals' }
-    ];
-  }
-
-  function renderSidebar() {
-    const role = state.profile?.role || 'applicant';
-    const items = getNavItems(role);
-    sidebarNav.innerHTML = items.map(item => `
-      <button class="nav-item ${state.activeTab === item.id ? 'active' : ''}" data-tab="${item.id}">
-        ${item.label}
-      </button>
-    `).join('');
-
-    sidebarNav.querySelectorAll('.nav-item').forEach(btn => {
-      btn.addEventListener('click', () => {
-        state.activeTab = btn.dataset.tab;
-        $('sidebar').classList.remove('open');
-        renderSidebar();
-        renderActiveTab();
-      });
-    });
-  }
-
-  // Render Active Tab
-  async function renderActiveTab() {
-    const role = state.profile?.role || 'applicant';
-    if (role === 'suspended' || state.profile?.account_status === 'suspended') {
-      pageTitle.textContent = 'Account Suspended';
-      pageBody.innerHTML = `<div class="card"><h3>Access Suspended</h3><p class="text-muted mt-1">Your account login is currently suspended. Your signed documents, ownership records, and financial history remain preserved.</p></div>`;
-      return;
-    }
-
-    if (!['owner', 'board_member', 'investor'].includes(role)) {
-      pageTitle.textContent = 'Verification Pending';
-      pageBody.innerHTML = `<div class="card"><h3>Account Not Yet Activated</h3><p class="text-muted mt-1">Investor privileges are only activated after Owner investigation, payment verification, and explicit confirmation.</p></div>`;
-      return;
-    }
-
-    const tab = state.activeTab;
-    pageTitle.textContent = getNavItems(role).find(i => i.id === tab)?.label || 'Dashboard';
-
-    if (role === 'owner') {
-      if (tab === 'overview') await renderOwnerOverview();
-      else if (tab === 'applications') await renderOwnerApplications();
-      else if (tab === 'shareholding') await renderShareholding();
-      else if (tab === 'agreements') await renderAgreements(true);
-      else if (tab === 'voting') await renderVoting();
-      else if (tab === 'withdrawals') await renderWithdrawals(true);
-      else if (tab === 'security') await renderOwnerSecurity();
-      else if (tab === 'audit') await renderAuditTrail();
-    } else {
-      if (tab === 'overview') await renderInvestorOverview();
-      else if (tab === 'investments') await renderInvestorInvestments();
-      else if (tab === 'agreements') await renderAgreements(false);
-      else if (tab === 'notices') await renderNoticesAndMessages();
-      else if (tab === 'voting') await renderVoting();
-      else if (tab === 'withdrawals') await renderWithdrawals(false);
-    }
-  }
-
-  // --- OWNER VIEWS ---
-  async function renderOwnerOverview() {
-    const [appsSnap, usersSnap, wdSnap] = await Promise.all([
-      db.collection('applications').get(),
-      db.collection('users').where('role', 'in', ['investor', 'board_member']).get(),
-      db.collection('withdrawals').where('status', '==', 'pending').get()
-    ]);
-
-    const pendingApps = appsSnap.docs.filter(d => !['Rejected', 'Account Activated'].includes(d.data().status)).length;
-    const totalInvestorShare = usersSnap.docs.reduce((sum, d) => sum + Number(d.data().share_percentage || 0), 0);
-
-    pageBody.innerHTML = `
-      <div class="stats-grid">
-        <div class="card"><div class="stat-label">Owner Reserve</div><div class="stat-value">${state.profile.share_percentage ?? gov.ownerDefaultSharePct}%</div></div>
-        <div class="card"><div class="stat-label">Investor Pool Allocated</div><div class="stat-value">${totalInvestorShare.toFixed(2)}% / ${gov.investorPoolMaxPct}%</div></div>
-        <div class="card"><div class="stat-label">Active Shareholders</div><div class="stat-value">${usersSnap.size}</div></div>
-        <div class="card"><div class="stat-label">Pending Applications</div><div class="stat-value">${pendingApps}</div></div>
-        <div class="card"><div class="stat-label">Pending Withdrawals</div><div class="stat-value">${wdSnap.size}</div></div>
-      </div>
-      <div class="card">
-        <h3>Governance &amp; Security Invariants</h3>
-        <p class="text-muted mt-1">Owner default share is 60%. Investor pool is capped at 40%. Once an investor is active, Owner removal requires a formal vote with documented allegation and proof.</p>
-      </div>
-    `;
-  }
-
-  async function renderOwnerApplications() {
-    const snap = await db.collection('applications').orderBy('created_at', 'desc').get();
-    const rows = snap.docs.map(doc => {
-      const d = doc.data();
-      return `
-        <tr>
-          <td><strong>${d.full_name}</strong><br><span class="text-muted">${d.email}</span></td>
-          <td>${d.category}</td>
-          <td>${formatINR(d.proposed_amount_inr)}</td>
-          <td>${statusBadge(d.status)}</td>
-          <td><button class="btn btn-secondary btn-sm" onclick="window.__openAppModal('${doc.id}')">Review</button></td>
-        </tr>
-      `;
-    }).join('');
-
-    pageBody.innerHTML = `
-      <div class="card mb-2 flex items-center justify-between">
-        <div>
-          <h3>Investor Invitations</h3>
-          <p class="text-muted">Generate a unique application link for a prospective investor.</p>
-        </div>
-        <button id="create-invite-btn" class="btn btn-primary">+ Create Invitation</button>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Applicant</th><th>Category</th><th>Proposed</th><th>Status</th><th>Action</th></tr></thead>
-          <tbody>${rows || '<tr><td colspan="5" class="text-muted">No applications yet.</td></tr>'}</tbody>
-        </table>
-      </div>
-    `;
-
-    $('create-invite-btn').addEventListener('click', async () => {
-      const email = prompt('Enter prospective investor email:');
-      if (!email) return;
-      const ref = await db.collection('invitations').add({
-        email: email.trim().toLowerCase(),
-        status: 'Invitation Sent',
-        created_by: state.user.uid,
-        created_at: firebase.firestore.FieldValue.serverTimestamp()
-      });
-      await logAudit('INVITATION_SENT', null, { email, invite_id: ref.id });
-      const link = `${window.location.origin}${window.location.pathname}?invite=${ref.id}`;
-      openModal('Invitation Created', `<p class="text-muted mb-2">Share this unique application link with ${email}:</p><input class="form-control" style="width:100%;" readonly value="${link}" onclick="this.select()" />`);
-    });
-  }
-
-  window.__openAppModal = async (appId) => {
-    const doc = await db.collection('applications').doc(appId).get();
-    const d = doc.data();
-    openModal(`Application: ${d.full_name}`, `
-      <div class="text-muted mb-2">${d.email} • ${d.mobile} • ${d.occupation}</div>
-      <p><strong>Address:</strong> ${d.address}</p>
-      <p class="mt-1"><strong>Source of Funds:</strong> ${d.source_of_funds}</p>
-      <p class="mt-1"><strong>Purpose:</strong> ${d.purpose}</p>
-      ${d.document_url ? `<p class="mt-1"><a href="${d.document_url}" target="_blank">View Uploaded Document</a></p>` : ''}
-      <hr class="mt-2 mb-2" style="border:none; border-top:1px solid var(--border-subtle);" />
-      <form id="verify-app-form" class="flex" style="flex-direction:column; gap:0.75rem;">
-        <div class="form-group">
-          <label>Status</label>
-          <select id="v-status" class="form-control">
-            ${['Application Submitted','Under Investigation','Additional Information Required','Approved','Rejected','Investment Pending','Investment Verified','Account Activated'].map(s => `<option value="${s}" ${d.status===s?'selected':''}>${s}</option>`).join('')}
-          </select>
-        </div>
-        <div class="form-grid">
-          <div class="form-group"><label>Approved Amount (INR)</label><input id="v-amount" type="number" class="form-control" value="${d.approved_amount_inr || d.proposed_amount_inr}" /></div>
-          <div class="form-group"><label>Assigned Equity %</label><input id="v-equity" type="number" step="0.01" class="form-control" value="${d.assigned_equity_pct || 0}" /></div>
-        </div>
-        <div class="form-group"><label>Payment / Transaction Reference</label><input id="v-ref" class="form-control" value="${d.payment_ref || ''}" /></div>
-        <div class="flex gap-2 mt-2">
-          <button type="submit" class="btn btn-primary">Save &amp; Update</button>
-        </div>
-      </form>
-    `);
-
-    $('verify-app-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const newStatus = $('v-status').value;
-      const approvedAmt = Number($('v-amount').value);
-      const equityPct = Number($('v-equity').value);
-      const payRef = $('v-ref').value.trim();
-
-      if (newStatus === 'Account Activated' && !payRef) {
-        showToast('Payment reference is required before activating an investor account.');
-        return;
-      }
-
-      await db.collection('applications').doc(appId).update({
-        status: newStatus,
-        approved_amount_inr: approvedAmt,
-        assigned_equity_pct: equityPct,
-        payment_ref: payRef,
+        payment_verified: false,
+        assigned_equity_pct: 0,
+        created_at: firebase.firestore.FieldValue.serverTimestamp(),
         updated_at: firebase.firestore.FieldValue.serverTimestamp()
       });
-
-      if (newStatus === 'Account Activated' && d.applicant_uid) {
-        await db.collection('users').doc(d.applicant_uid).set({
-          email: d.email,
-          full_name: d.full_name,
-          role: 'investor',
-          account_status: 'active',
-          verified_investment_inr: approvedAmt,
-          share_percentage: equityPct,
-          can_invest: true,
-          can_withdraw: true,
-          activated_at: firebase.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
-
-        await db.collection('investments').add({
-          investor_uid: d.applicant_uid,
-          category: d.category,
-          amount_inr: approvedAmt,
-          equity_pct: equityPct,
-          payment_ref: payRef,
-          status: 'Investment Verified',
-          verified_by: state.user.uid,
-          created_at: firebase.firestore.FieldValue.serverTimestamp()
+      if (inviteToken) {
+        batch.update(E.ctx.db.collection('invitations').doc(inviteToken), {
+          status: 'Application Submitted',
+          applicant_uid: uid,
+          application_id: appRef.id,
+          submitted_at: firebase.firestore.FieldValue.serverTimestamp()
         });
       }
+      await batch.commit();
 
-      await logAudit('APPLICATION_UPDATED', d.applicant_uid || null, { appId, newStatus, approvedAmt, equityPct });
-      closeModal();
-      showToast('Application updated.');
-      renderOwnerApplications();
-    });
-  };
-
-  async function renderShareholding() {
-    const usersSnap = await db.collection('users').where('role', 'in', ['investor', 'board_member']).get();
-    const activeInvestors = usersSnap.size;
-    const totalInvestorShare = usersSnap.docs.reduce((sum, d) => sum + Number(d.data().share_percentage || 0), 0);
-
-    pageBody.innerHTML = `
-      <div class="card mb-2">
-        <h3>Shareholding Pool</h3>
-        <p class="text-muted mt-1">Owner Reserve: <strong>${state.profile.share_percentage ?? gov.ownerDefaultSharePct}%</strong> | Investor Pool: <strong>${totalInvestorShare.toFixed(2)}% / ${gov.investorPoolMaxPct}%</strong></p>
-        ${activeInvestors === 0 ? `
-          <form id="owner-share-form" class="flex items-center gap-2 mt-2">
-            <input id="owner-share-input" type="number" step="0.1" min="1" max="100" class="form-control" value="${state.profile.share_percentage ?? gov.ownerDefaultSharePct}" />
-            <button type="submit" class="btn btn-primary btn-sm">Update Owner Share (First-Time)</button>
-          </form>
-        ` : `<p class="text-muted mt-1">Owner share is locked while investors are active.</p>`}
-      </div>
-    `;
-
-    const form = $('owner-share-form');
-    if (form) {
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const val = Number($('owner-share-input').value);
-        await db.collection('users').doc(state.user.uid).update({ share_percentage: val });
-        state.profile.share_percentage = val;
-        await logAudit('OWNER_SHARE_INITIAL_CHANGE', state.user.uid, { share_percentage: val });
-        showToast('Owner share updated.');
-        renderShareholding();
-      });
+      await E.logAudit('APPLICATION_SUBMITTED', 'applications', uid, { application_id: appRef.id, category: $('app-category').value });
+      $('investor-application-form').classList.add('hidden');
+      $('submitted-app-id').textContent = appRef.id;
+      $('application-success-panel').classList.remove('hidden');
+      inviteToken = null;
+      isSubmittingApplication = false;
+    } catch (err) {
+      isSubmittingApplication = false;
+      errBox.textContent = E.getFriendlyAuthError(err);
+      errBox.classList.remove('hidden');
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Submit Application';
     }
-  }
+  });
 
-  // --- AGREEMENTS & CODEBIHIN INTRA FAST SIGN ---
-  async function renderAgreements(isOwner) {
-    const q = isOwner
-      ? db.collection('agreements').orderBy('created_at', 'desc')
-      : db.collection('agreements').where('investor_uid', '==', state.user.uid);
-    const snap = await q.get();
+  $('invalid-back-btn').onclick = () => { inviteToken = null; showOnly(authView); };
+  $('back-to-login-btn').onclick = () => { inviteToken = null; showOnly(authView); };
+  $('success-track-btn').onclick = () => { window.location.href = window.location.pathname; };
 
-    const rows = snap.docs.map(doc => {
-      const d = doc.data();
-      return `
-        <tr>
-          <td><strong>${d.title}</strong></td>
-          <td>${statusBadge(d.fast_sign_status || 'pending')}</td>
-          <td><a href="${d.file_url}" target="_blank" class="btn btn-secondary btn-sm">Read PDF</a></td>
-          <td>
-            ${!isOwner && d.fast_sign_status !== 'signed'
-              ? `<button class="btn btn-primary btn-sm" onclick="window.__signAgreement('${doc.id}')">Sign with Intra Fast Sign</button>`
-              : `<span class="text-muted">${d.verification_evidence || '—'}</span>`}
-          </td>
-        </tr>
-      `;
-    }).join('');
-
-    pageBody.innerHTML = `
-      <div class="card mb-2">
-        <h3>CodeBihin Intra Fast Sign</h3>
-        <p class="text-muted">Official e-signature integration. Status: ${cfg.intraFastSign?.enabled ? '<span class="badge badge-green">Configured</span>' : '<span class="badge badge-amber">Endpoint Not Enabled in config.js</span>'}</p>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Agreement</th><th>Status</th><th>Document</th><th>Action / Evidence</th></tr></thead>
-          <tbody>${rows || '<tr><td colspan="4" class="text-muted">No agreements found.</td></tr>'}</tbody>
-        </table>
-      </div>
-    `;
-  }
-
-  window.__signAgreement = async (agrId) => {
-    if (!cfg.intraFastSign?.enabled) {
-      showToast('CodeBihin Intra Fast Sign API is not enabled in funding/config.js. Cannot fabricate signature.');
+  // =========================================================
+  // AUTHENTICATION HANDLERS (EMAIL/PASSWORD ONLY)
+  // =========================================================
+  $('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errBox = $('auth-error');
+    const infoBox = $('auth-info');
+    errBox.classList.add('hidden');
+    infoBox.classList.add('hidden');
+    if (!firebaseReady) {
+      errBox.textContent = 'Firebase is not configured yet. Update www/funding/config.js with your Web App credentials.';
+      errBox.classList.remove('hidden');
       return;
     }
+    const btn = $('login-submit-btn');
+    btn.disabled = true; btn.textContent = 'Signing In…';
     try {
-      const res = await fetch(`${cfg.intraFastSign.apiBaseUrl}${cfg.intraFastSign.signPath.replace('{id}', agrId)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ signer_uid: state.user.uid, signer_email: state.user.email })
-      });
-      if (!res.ok) throw new Error('Invalid signature response from Intra Fast Sign');
-      const data = await res.json();
-      await db.collection('agreements').doc(agrId).update({
-        fast_sign_status: 'signed',
-        verification_evidence: data.verification_id || data.signature_hash,
-        signed_at: firebase.firestore.FieldValue.serverTimestamp()
-      });
-      await logAudit('AGREEMENT_SIGNED', state.user.uid, { agrId, evidence: data.verification_id });
-      showToast('Agreement signed via CodeBihin Intra Fast Sign.');
-      renderAgreements(false);
+      await E.ctx.auth.signInWithEmailAndPassword($('login-email').value.trim(), $('login-password').value);
     } catch (err) {
-      showToast('Signing failed: ' + err.message);
+      errBox.textContent = E.getFriendlyAuthError(err);
+      errBox.classList.remove('hidden');
+    } finally {
+      btn.disabled = false; btn.textContent = 'Sign In';
     }
-  };
+  });
 
-  // --- VOTING & GOVERNANCE ---
-  async function renderVoting() {
-    const snap = await db.collection('proposals').orderBy('created_at', 'desc').get();
-    const rows = snap.docs.map(doc => {
-      const d = doc.data();
-      return `
-        <div class="card mb-2">
-          <div class="flex items-center justify-between">
-            <h4>${d.title}</h4>
-            ${statusBadge(d.status)}
-          </div>
-          <p class="text-muted mt-1">${d.description}</p>
-          <div class="mt-2 flex items-center gap-2">
-            <span class="text-muted">Support: ${Number(d.supporting_share_pct || 0).toFixed(1)}% (Min ${gov.proposalSupportMinPct}%)</span>
-            <button class="btn btn-primary btn-sm" onclick="window.__castVote('${doc.id}', 'yes')">Vote Yes</button>
-            <button class="btn btn-secondary btn-sm" onclick="window.__castVote('${doc.id}', 'no')">Vote No</button>
-          </div>
+  $('forgot-password-btn').onclick = () => {
+    const prefill = E.escapeHtml(($('login-email').value || '').trim());
+    E.openModal('Reset Password', `
+      <form id="fp-form" class="flex flex-col gap-2">
+        <p class="text-sm text-muted">Enter your registered email address to receive a secure password reset link.</p>
+        <div id="fp-error" class="alert alert-red hidden text-sm"></div>
+        <div class="form-group">
+          <label for="fp-email">Email Address</label>
+          <input id="fp-email" type="email" class="form-control" required autocomplete="email" placeholder="you@example.com" value="${prefill}" />
         </div>
-      `;
-    }).join('');
-
-    pageBody.innerHTML = `
-      <div class="card mb-2 flex items-center justify-between">
-        <div><h3>Shareholder Voting &amp; Governance</h3><p class="text-muted">Share-weighted immutable ballots. Proposals require ${gov.proposalSupportMinPct}% support.</p></div>
-        <button id="new-proposal-btn" class="btn btn-primary">+ New Proposal</button>
-      </div>
-      ${rows || '<div class="card text-muted">No proposals yet.</div>'}
-    `;
-
-    $('new-proposal-btn').addEventListener('click', async () => {
-      const title = prompt('Proposal Title:');
-      if (!title) return;
-      const description = prompt('Proposal Description:') || '';
-      await db.collection('proposals').add({
-        title,
-        description,
-        created_by: state.user.uid,
-        supporting_share_pct: Number(state.profile.share_percentage || 0),
-        status: Number(state.profile.share_percentage || 0) >= gov.proposalSupportMinPct ? 'active' : 'gathering_support',
-        created_at: firebase.firestore.FieldValue.serverTimestamp()
-      });
-      await logAudit('PROPOSAL_CREATED', null, { title });
-      renderVoting();
-    });
-  }
-
-  window.__castVote = async (propId, choice) => {
-    try {
-      await db.collection('proposals').doc(propId).collection('votes').doc(state.user.uid).set({
-        choice,
-        share_pct: Number(state.profile.share_percentage || 0),
-        voted_at: firebase.firestore.FieldValue.serverTimestamp()
-      });
-      await logAudit('VOTE_CAST', propId, { choice });
-      showToast('Immutable ballot recorded.');
-    } catch (err) {
-      showToast('Vote failed (you may have already voted): ' + err.message);
-    }
-  };
-
-  // --- WITHDRAWALS ---
-  async function renderWithdrawals(isOwner) {
-    const q = isOwner
-      ? db.collection('withdrawals').orderBy('created_at', 'desc')
-      : db.collection('withdrawals').where('investor_uid', '==', state.user.uid);
-    const snap = await q.get();
-    const rows = snap.docs.map(doc => {
-      const d = doc.data();
-      return `<tr><td>${d.category}</td><td>${formatINR(d.amount_inr)}</td><td>${d.reason}</td><td>${statusBadge(d.status)}</td></tr>`;
-    }).join('');
-
-    pageBody.innerHTML = `
-      ${!isOwner ? `<div class="card mb-2 flex items-center justify-between"><div><h3>Withdrawal Requests</h3></div><button id="req-wd-btn" class="btn btn-primary">+ Request Withdrawal</button></div>` : ''}
-      <div class="table-wrap"><table><thead><tr><th>Category</th><th>Amount</th><th>Reason</th><th>Status</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="text-muted">No withdrawal requests.</td></tr>'}</tbody></table></div>
-    `;
-
-    const btn = $('req-wd-btn');
-    if (btn) {
-      btn.addEventListener('click', async () => {
-        const amt = Number(prompt('Withdrawal Amount (INR):'));
-        if (!amt) return;
-        const reason = prompt('Reason:') || '';
-        await db.collection('withdrawals').add({
-          investor_uid: state.user.uid,
-          category: 'Equity',
-          amount_inr: amt,
-          reason,
-          status: 'pending',
-          created_at: firebase.firestore.FieldValue.serverTimestamp()
-        });
-        await logAudit('WITHDRAWAL_REQUESTED', state.user.uid, { amt });
-        renderWithdrawals(false);
-      });
-    }
-  }
-
-  // --- OWNER SECURITY & AUDIT ---
-  async function renderOwnerSecurity() {
-    pageBody.innerHTML = `<div class="card"><h3>Admin Security &amp; Notices</h3><p class="text-muted mt-1">Manage investor account freezes, suspensions, and broadcast notices.</p></div>`;
-  }
-
-  async function renderAuditTrail() {
-    const snap = await db.collection('audit_logs').orderBy('created_at', 'desc').limit(50).get();
-    const rows = snap.docs.map(doc => {
-      const d = doc.data();
-      return `<tr><td><strong>${d.action}</strong></td><td>${d.actor_email || d.actor_uid}</td><td><code>${JSON.stringify(d.details || {})}</code></td></tr>`;
-    }).join('');
-    pageBody.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Action</th><th>Actor</th><th>Details</th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="text-muted">No audit logs yet.</td></tr>'}</tbody></table></div>`;
-  }
-
-  // --- INVESTOR VIEWS ---
-  async function renderInvestorOverview() {
-    pageBody.innerHTML = `
-      <div class="stats-grid">
-        <div class="card"><div class="stat-label">Account Status</div><div class="stat-value">${statusBadge(state.profile.account_status || 'active')}</div></div>
-        <div class="card"><div class="stat-label">Verified Investment</div><div class="stat-value">${formatINR(state.profile.verified_investment_inr || 0)}</div></div>
-        <div class="card"><div class="stat-label">Assigned Equity</div><div class="stat-value">${Number(state.profile.share_percentage || 0).toFixed(2)}%</div></div>
-      </div>
-    `;
-  }
-
-  async function renderInvestorInvestments() {
-    const snap = await db.collection('investments').where('investor_uid', '==', state.user.uid).get();
-    const rows = snap.docs.map(doc => {
-      const d = doc.data();
-      return `<tr><td>${d.category}</td><td>${formatINR(d.amount_inr)}</td><td>${d.equity_pct || 0}%</td><td>${d.payment_ref || '—'}</td><td>${statusBadge(d.status)}</td></tr>`;
-    }).join('');
-    pageBody.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Category</th><th>Amount</th><th>Equity %</th><th>Reference</th><th>Status</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="text-muted">No verified investments yet.</td></tr>'}</tbody></table></div>`;
-  }
-
-  async function renderNoticesAndMessages() {
-    const snap = await db.collection('notices').orderBy('created_at', 'desc').get();
-    const items = snap.docs.map(doc => {
-      const d = doc.data();
-      return `<div class="card mb-2"><h4>${d.title}</h4><p class="text-muted mt-1">${d.body}</p></div>`;
-    }).join('');
-    pageBody.innerHTML = items || '<div class="card text-muted">No notices yet.</div>';
-  }
-
-  // Boot
-  showApplicationFormIfInvited();
-  if (firebaseReady && auth) {
-    auth.onAuthStateChanged(async (user) => {
-      state.user = user;
-      if (!user) {
-        portalView.classList.add('hidden');
-        if (!state.inviteToken) authView.classList.remove('hidden');
+        <div class="flex justify-end gap-2 mt-2">
+          <button type="button" class="btn btn-secondary" onclick="EduGM.closeModal()">Cancel</button>
+          <button id="fp-submit" type="submit" class="btn btn-primary">Send Reset Email</button>
+        </div>
+      </form>
+    `, 'narrow');
+    document.getElementById('fp-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const fpErr = document.getElementById('fp-error');
+      const fpBtn = document.getElementById('fp-submit');
+      fpErr.classList.add('hidden');
+      if (!firebaseReady || !E.ctx.auth) {
+        fpErr.textContent = 'Firebase Authentication is not initialized.';
+        fpErr.classList.remove('hidden');
         return;
       }
-      const userDoc = await db.collection('users').doc(user.uid).get();
-      state.profile = userDoc.exists ? userDoc.data() : { role: 'applicant', account_status: 'pending' };
-      $('user-badge-name').textContent = state.profile.full_name || user.email;
-      $('user-badge-role').textContent = (state.profile.role || 'applicant').toUpperCase();
-      authView.classList.add('hidden');
-      appView.classList.add('hidden');
-      portalView.classList.remove('hidden');
-      renderSidebar();
-      renderActiveTab();
-    });
+      const targetEmail = document.getElementById('fp-email').value.trim();
+      fpBtn.disabled = true;
+      fpBtn.textContent = 'Sending…';
+      try {
+        await E.ctx.auth.sendPasswordResetEmail(targetEmail);
+        E.closeModal();
+        $('auth-error').classList.add('hidden');
+        $('auth-info').textContent = `Password reset email sent to ${targetEmail}. Check your inbox (and spam folder).`;
+        $('auth-info').classList.remove('hidden');
+        E.showToast('Password reset email sent.', 'success');
+      } catch (err) {
+        fpErr.textContent = E.getFriendlyAuthError(err);
+        fpErr.classList.remove('hidden');
+        fpBtn.disabled = false;
+        fpBtn.textContent = 'Send Reset Email';
+      }
+    };
+  };
+
+  $('have-invite-btn').onclick = () => {
+    E.openModal('Open Investor Invitation', `
+      <form id="hi-form" class="flex flex-col gap-2">
+        <p class="text-sm text-muted">Paste your invitation code or link sent by the EduGM Owner:</p>
+        <input id="hi-code" class="form-control mono" required placeholder="Invite ID or ?invite=..." />
+        <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Verify Invitation</button></div>
+      </form>
+    `, 'narrow');
+    document.getElementById('hi-form').onsubmit = (e) => {
+      e.preventDefault();
+      const raw = document.getElementById('hi-code').value.trim();
+      const m = raw.match(/[?&]invite=([a-zA-Z0-9_-]+)/);
+      inviteToken = m ? m[1] : raw;
+      E.closeModal();
+      loadInviteApplicationView(inviteToken);
+    };
+  };
+
+  $('logout-btn').addEventListener('click', async () => {
+    E.ctx.clearCountdowns();
+    if (E.ctx.auth) await E.ctx.auth.signOut();
+  });
+
+  window.addEventListener('hashchange', () => {
+    if (!E.ctx.user || !E.ctx.profile || inviteToken) return;
+    const h = (window.location.hash || '').replace('#', '').trim();
+    if (h && h !== currentTab) navigate(h);
+  });
+
+  // =========================================================
+  // BOOTSTRAP
+  // =========================================================
+  if (!firebaseReady) {
+    showOnly(authView);
+    $('auth-error').textContent = 'Firebase is not configured yet. Update www/funding/config.js with your Web App apiKey and appId.';
+    $('auth-error').classList.remove('hidden');
+    return;
   }
-})();
+
+  E.ctx.auth.onAuthStateChanged(async (user) => {
+    E.ctx.user = user;
+    if (isSubmittingApplication) return;
+    if (!user) {
+      E.ctx.profile = null;
+      if (inviteToken) {
+        await loadInviteApplicationView(inviteToken);
+      } else {
+        showOnly(authView);
+      }
+      return;
+    }
+
+    if (inviteToken) {
+      await loadInviteApplicationView(inviteToken);
+      return;
+    }
+
+    try {
+      const userDoc = await E.ctx.db.collection('users').doc(user.uid).get();
+      E.ctx.profile = userDoc.exists ? { uid: user.uid, ...userDoc.data() } : { uid: user.uid, email: user.email, role: 'applicant', account_status: 'pending', share_percentage: 0 };
+      if (['owner', 'board_member', 'investor'].includes(E.ctx.profile.role)) {
+        await E.loadPortalSettings();
+      } else {
+        E.ctx.settings = {};
+      }
+      $('user-badge-name').textContent = E.ctx.profile.full_name || E.ctx.profile.display_name || user.email;
+      $('user-badge-role').textContent = String(E.ctx.profile.role || 'applicant').replace('_', ' ').toUpperCase();
+      $('user-badge-share').textContent = ['owner', 'board_member', 'investor'].includes(E.ctx.profile.role)
+        ? E.formatPct(E.ctx.profile.share_percentage || 0)
+        : '';
+
+      const hashTab = (window.location.hash || '').replace('#', '').trim();
+      showOnly(portalView);
+      await navigate(hashTab || (E.ctx.profile.role === 'applicant' ? 'status' : 'overview'));
+    } catch (err) {
+      showOnly(authView);
+      $('auth-error').textContent = 'Unable to load portal profile: ' + err.message;
+      $('auth-error').classList.remove('hidden');
+    }
+  });
+})(window);

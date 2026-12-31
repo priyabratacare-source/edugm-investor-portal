@@ -3,65 +3,104 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="EduGM Investor Management &amp; Shareholder Governance Portal" />
   <title>EduGM – Investor Management &amp; Shareholder Governance Portal</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=20261231" />
 </head>
 <body>
-  <!-- Toast notification -->
-  <div id="toast" class="toast hidden"></div>
+  <!-- Toast notification stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <!-- Auth View -->
-  <div id="auth-view" class="auth-wrapper">
+  <!-- Loading View -->
+  <div id="loading-view" class="auth-wrapper">
+    <div style="text-align:center;">
+      <div class="spinner"></div>
+      <p class="text-muted mt-2">Loading EduGM Governance Portal…</p>
+    </div>
+  </div>
+
+  <!-- Auth View (Email/Password Only) -->
+  <div id="auth-view" class="auth-wrapper hidden">
     <div class="auth-card">
       <div class="brand mb-2">
         <div class="brand-mark">EG</div>
-        <span>EduGM Investor Portal</span>
+        <div>
+          <div style="line-height:1.15;">EduGM Investor Portal</div>
+          <div class="text-xs text-muted" style="font-weight:500;">Shareholder Governance &amp; Equity Control</div>
+        </div>
       </div>
-      <p class="text-muted mb-2">Secure shareholder governance, verified investments, and agreement signing.</p>
-      <div id="auth-error" class="badge badge-red hidden mb-2" style="width:100%; border-radius:8px; padding:0.625rem;"></div>
-      <form id="login-form" class="flex" style="flex-direction:column; gap:0.875rem;">
+      <p class="text-muted mb-2">Sign in with your verified portal credentials to access your dashboard, agreements, and governance voting.</p>
+
+      <div id="auth-error" class="alert alert-red hidden mb-2" role="alert"></div>
+      <div id="auth-info" class="alert alert-blue hidden mb-2"></div>
+
+      <form id="login-form" class="flex flex-col gap-2">
         <div class="form-group">
           <label for="login-email">Email Address</label>
-          <input id="login-email" type="email" class="form-control" required placeholder="investor@example.com" />
+          <input id="login-email" type="email" class="form-control" required autocomplete="email" placeholder="you@example.com" />
         </div>
         <div class="form-group">
           <label for="login-password">Password</label>
-          <input id="login-password" type="password" class="form-control" required placeholder="••••••••" />
+          <input id="login-password" type="password" class="form-control" required autocomplete="current-password" placeholder="••••••••" />
         </div>
-        <button type="submit" class="btn btn-primary" style="width:100%;">Sign In</button>
+        <button id="login-submit-btn" type="submit" class="btn btn-primary w-full mt-1">Sign In</button>
       </form>
-      <p class="text-muted mt-3" style="text-align:center; font-size:0.8rem;">
-        Access is restricted to invited applicants, verified investors, and the EduGM Owner.
+
+      <div class="flex items-center justify-between mt-2">
+        <button id="forgot-password-btn" type="button" class="btn btn-secondary btn-sm">Forgot Password?</button>
+        <button id="have-invite-btn" type="button" class="btn btn-soft btn-sm">Have an Invite Link?</button>
+      </div>
+
+      <p class="text-muted mt-3" style="text-align:center; font-size:0.78rem;">
+        Access is strictly restricted to invited applicants, Owner-verified investors, and the EduGM Owner. Registering alone never grants investor privileges.
       </p>
     </div>
   </div>
 
-  <!-- Public / Invited Investor Application Form -->
+  <!-- Invited Investor Application Form -->
   <div id="application-view" class="auth-wrapper hidden">
     <div class="apply-card">
-      <div class="flex items-center justify-between mb-2">
+      <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
         <div class="brand">
           <div class="brand-mark">EG</div>
           <span>EduGM Investor Application</span>
         </div>
-        <span id="invite-badge" class="badge badge-blue">Invitation Verified</span>
+        <span id="invite-badge" class="badge badge-blue">Checking Invitation…</span>
       </div>
-      <p class="text-muted mb-2">
-        Submitting this application does not grant investor access or ownership privileges. All applications undergo Owner investigation and payment verification.
-      </p>
-      <form id="investor-application-form" class="mt-2">
+
+      <div id="invite-gate-alert" class="alert alert-amber mb-2">
+        <span>Submitting this application does <strong>not</strong> grant investor access or ownership privileges. Access is activated only after Owner investigation, payment verification, and explicit confirmation.</span>
+      </div>
+
+      <div id="invite-invalid-panel" class="hidden card" style="text-align:center;">
+        <h3>Invitation Required</h3>
+        <p class="text-muted mt-1" id="invite-invalid-msg">This invitation link is invalid, revoked, or has already been submitted.</p>
+        <button type="button" id="invalid-back-btn" class="btn btn-primary mt-2">Back to Sign In</button>
+      </div>
+
+      <div id="application-success-panel" class="hidden card" style="text-align:center;">
+        <div class="badge badge-green mb-2">Application Submitted</div>
+        <h3>Thank you for submitting your application</h3>
+        <p class="text-muted mt-1">Reference ID: <span id="submitted-app-id" class="mono font-semibold"></span></p>
+        <p class="text-muted mt-1">Your application is now in the Owner's investigation queue. You can sign in to track status or respond if additional information is requested.</p>
+        <div class="flex items-center justify-between gap-2 mt-3" style="justify-content:center;">
+          <button type="button" id="success-track-btn" class="btn btn-primary">Track My Application Status</button>
+        </div>
+      </div>
+
+      <form id="investor-application-form" class="mt-2 hidden">
         <div class="form-grid">
           <div class="form-group">
             <label for="app-full-name">Full Name *</label>
-            <input id="app-full-name" type="text" class="form-control" required />
+            <input id="app-full-name" type="text" class="form-control" required maxlength="120" />
           </div>
           <div class="form-group">
             <label for="app-email">Email Address *</label>
-            <input id="app-email" type="email" class="form-control" required />
+            <input id="app-email" type="email" class="form-control" required maxlength="254" />
           </div>
           <div class="form-group">
             <label for="app-mobile">Mobile Number *</label>
-            <input id="app-mobile" type="tel" class="form-control" required />
+            <input id="app-mobile" type="tel" class="form-control" required placeholder="+91 XXXXX XXXXX" />
           </div>
           <div class="form-group">
             <label for="app-occupation">Occupation *</label>
@@ -84,33 +123,53 @@
             </select>
           </div>
           <div class="form-group">
-            <label for="app-doc">Identity / Document Upload (PDF/Image)</label>
-            <input id="app-doc" type="file" class="form-control" accept=".pdf,.png,.jpg,.jpeg" />
+            <label for="app-doc">Identity / KYC Document (PDF/PNG/JPG, max 10MB)</label>
+            <input id="app-doc" type="file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.webp" />
           </div>
         </div>
+
         <div class="form-group mt-2">
           <label for="app-address">Residential / Business Address *</label>
           <textarea id="app-address" rows="2" class="form-control" required></textarea>
         </div>
         <div class="form-group mt-2">
           <label for="app-source">Source of Investment Funds Declaration *</label>
-          <textarea id="app-source" rows="2" class="form-control" required placeholder="Declare the lawful source of funds"></textarea>
+          <textarea id="app-source" rows="2" class="form-control" required placeholder="Declare the lawful source of funds (e.g., salary savings, business income, family capital)"></textarea>
         </div>
         <div class="form-group mt-2">
           <label for="app-purpose">Investment Purpose *</label>
-          <textarea id="app-purpose" rows="2" class="form-control" required></textarea>
+          <textarea id="app-purpose" rows="2" class="form-control" required placeholder="Why are you applying to invest in EduGM?"></textarea>
         </div>
         <div class="form-group mt-2">
-          <label for="app-additional">Additional Information</label>
+          <label for="app-additional">Additional Information (Optional)</label>
           <textarea id="app-additional" rows="2" class="form-control"></textarea>
         </div>
-        <div class="flex items-center gap-2 mt-2">
-          <input id="app-terms" type="checkbox" required />
-          <label for="app-terms" style="font-size:0.875rem;">I accept the EduGM Investor Application Terms &amp; Conditions and consent to verification.</label>
+
+        <div id="app-account-section" class="card mt-2" style="background:var(--soft-section);">
+          <h4>Create Applicant Tracking Credentials</h4>
+          <p class="text-xs text-muted mt-1">Used solely to track your application status and upload requested documents. This grants <strong>zero investor access</strong> until verified and confirmed by the Owner.</p>
+          <div class="form-grid mt-2">
+            <div class="form-group">
+              <label for="app-password">Create Password (min 6 chars) *</label>
+              <input id="app-password" type="password" class="form-control" minlength="6" placeholder="Choose a secure password" />
+            </div>
+            <div class="form-group">
+              <label for="app-password-confirm">Confirm Password *</label>
+              <input id="app-password-confirm" type="password" class="form-control" minlength="6" placeholder="Re-enter password" />
+            </div>
+          </div>
         </div>
-        <div class="flex items-center justify-between mt-3">
+
+        <div class="flex items-start gap-2 mt-2">
+          <input id="app-terms" type="checkbox" required style="margin-top:0.25rem;" />
+          <label for="app-terms" style="font-size:0.85rem;">I accept the EduGM Investor Application Terms &amp; Conditions, confirm all details are accurate, and understand that no equity, ownership, or investor access is granted before formal Owner verification.</label>
+        </div>
+
+        <div id="app-form-error" class="alert alert-red hidden mt-2"></div>
+
+        <div class="flex items-center justify-between flex-wrap gap-2 mt-3">
           <button type="button" id="back-to-login-btn" class="btn btn-secondary">Back to Sign In</button>
-          <button type="submit" class="btn btn-primary">Submit Application</button>
+          <button id="app-submit-btn" type="submit" class="btn btn-primary">Submit Application</button>
         </div>
       </form>
     </div>
@@ -118,6 +177,7 @@
 
   <!-- Main Authenticated Portal -->
   <div id="portal-view" class="app-shell hidden">
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
         <div class="brand">
@@ -125,43 +185,55 @@
           <span>EduGM Portal</span>
         </div>
       </div>
-      <nav id="sidebar-nav" class="sidebar-nav"></nav>
+      <nav id="sidebar-nav" class="sidebar-nav" aria-label="Main navigation"></nav>
       <div class="sidebar-footer">
-        <div id="user-badge-name" style="font-weight:600; font-size:0.875rem;"></div>
-        <div id="user-badge-role" class="text-muted" style="font-size:0.75rem;"></div>
-        <button id="logout-btn" class="btn btn-secondary btn-sm mt-2" style="width:100%;">Sign Out</button>
+        <div id="user-badge-name" class="font-semibold text-sm"></div>
+        <div class="flex items-center justify-between mt-1">
+          <span id="user-badge-role" class="badge badge-blue"></span>
+          <span id="user-badge-share" class="text-xs font-semibold text-muted"></span>
+        </div>
+        <button id="logout-btn" class="btn btn-secondary btn-sm mt-2 w-full">Sign Out</button>
       </div>
     </aside>
 
     <div class="main-content">
       <header class="topbar">
         <div class="flex items-center gap-2">
-          <button id="mobile-menu-btn" class="mobile-menu-btn" type="button">☰</button>
-          <h1 id="page-title" style="font-size:1.125rem; font-weight:700; color:var(--dark-blue);">Dashboard</h1>
+          <button id="mobile-menu-btn" class="mobile-menu-btn" type="button" aria-label="Toggle menu">☰</button>
+          <div>
+            <h1 id="page-title" style="font-size:1.1rem; font-weight:700; color:var(--dark-blue); line-height:1.2;">Dashboard</h1>
+            <div id="page-subtitle" class="text-xs text-muted"></div>
+          </div>
         </div>
-        <div id="topbar-status"></div>
+        <div id="topbar-status" class="flex items-center flex-wrap gap-1"></div>
       </header>
       <main id="page-body" class="page-body"></main>
     </div>
   </div>
 
   <!-- Reusable Modal -->
-  <div id="modal-backdrop" class="modal-backdrop hidden">
-    <div class="modal-box">
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modal-box" class="modal-box">
       <div class="flex items-center justify-between mb-2">
-        <h3 id="modal-title" style="font-size:1.0625rem; font-weight:700; color:var(--dark-blue);"></h3>
-        <button id="modal-close-btn" class="btn btn-secondary btn-sm" type="button">✕</button>
+        <h3 id="modal-title" style="font-size:1.05rem; font-weight:700; color:var(--dark-blue);"></h3>
+        <button id="modal-close-btn" class="btn btn-secondary btn-sm" type="button" aria-label="Close">✕</button>
       </div>
       <div id="modal-body"></div>
     </div>
   </div>
 
-  <!-- Firebase SDKs (Compat for clean static GitHub Pages deployment) -->
+  <!-- Firebase SDKs (Compat v10 for clean static GitHub Pages deployment) -->
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
-  <script src="config.js"></script>
-  <script src="app.js"></script>
+
+  <!-- EduGM Portal Modules -->
+  <script src="config.js?v=20261231"></script>
+  <script src="utils.js?v=20261231"></script>
+  <script src="governance.js?v=20261231"></script>
+  <script src="views-owner.js?v=20261231"></script>
+  <script src="views-investor.js?v=20261231"></script>
+  <script src="app.js?v=20261231"></script>
 </body>
 </html>

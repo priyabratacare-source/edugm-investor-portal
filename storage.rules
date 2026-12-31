@@ -1,0 +1,61 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isOwnerRole() {
+      return isSignedIn() && (
+        request.auth.token.role == 'owner' ||
+        (firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) && getUserData().role == 'owner')
+      );
+    }
+
+    function isActiveShareholder() {
+      return isSignedIn() && (
+        request.auth.token.role in ['owner', 'board_member', 'investor'] ||
+        (firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) && getUserData().role in ['owner', 'board_member', 'investor'])
+      );
+    }
+
+    function isValidDocFile() {
+      return request.resource.size < 10 * 1024 * 1024 &&
+        request.resource.contentType.matches('(application/pdf|image/png|image/jpeg|image/webp)');
+    }
+
+    // Applicant identity/supporting documents: only owning applicant and Owner
+    match /applications/{uid}/{fileName} {
+      allow read: if isOwnerRole() || (isSignedIn() && request.auth.uid == uid);
+      allow write: if isSignedIn() && (request.auth.uid == uid || isOwnerRole()) && isValidDocFile();
+    }
+
+    // Investment agreements (original & signed): only owning investor and Owner
+    match /agreements/{investorUid}/{fileName} {
+      allow read: if isOwnerRole() || (isSignedIn() && request.auth.uid == investorUid);
+      allow write: if (isOwnerRole() || (isSignedIn() && request.auth.uid == investorUid)) && isValidDocFile();
+    }
+
+    // Governance allegation proof files: active shareholders and Owner can read/upload
+    match /governance_proofs/{voteId}/{fileName} {
+      allow read: if isActiveShareholder();
+      allow write: if isActiveShareholder() && isValidDocFile();
+    }
+
+    // Withdrawal supporting documents / repayment receipts: owning investor and Owner
+    match /withdrawals/{investorUid}/{fileName} {
+      allow read: if isOwnerRole() || (isSignedIn() && request.auth.uid == investorUid);
+      allow write: if (isOwnerRole() || (isSignedIn() && request.auth.uid == investorUid)) && isValidDocFile();
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

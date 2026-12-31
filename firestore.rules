@@ -6,134 +6,38 @@ service cloud.firestore {
     // Assumed Data Model
     // ===============================================================
     //
-    // Collection: users
-    // Document ID: {uid}
-    // Fields:
-    //   - uid: string (required, immutable, matches {uid})
-    //   - email: string (required, valid email)
-    //   - display_name: string (optional, 1..100 chars)
-    //   - role: string (required, enum: 'owner', 'board_member', 'investor', 'applicant', 'suspended')
-    //   - created_at: timestamp (optional, immutable)
-    //   - updated_at: timestamp (optional)
+    // EduGM Investor Management & Shareholder Governance Portal
     //
-    // Collection: invitations
-    // Document ID: {inviteId}
-    // Fields:
-    //   - email: string (required, valid email)
-    //   - role: string (required, enum: 'board_member', 'investor', 'applicant')
-    //   - status: string (required, enum: 'pending', 'accepted', 'revoked', 'expired')
-    //   - invited_by: string (required, uid)
-    //   - created_at: timestamp (optional, immutable)
+    // NOTE: High-impact governance mutations (Owner removal vote tally &
+    //       outcome declaration, Proposal tally & outcome declaration,
+    //       Board->Owner election tally & outcome declaration, role_applied
+    //       flips, and Owner role transfers) are reserved exclusively for
+    //       trusted server-side Admin SDK / Cloud Functions.
+    //       Email-verified Auth tokens are required for self-registration,
+    //       invitation redemption, application submission, and audit logs.
     //
-    // Collection: applications
-    // Document ID: {appId}
-    // Fields:
-    //   - applicant_uid: string (required, immutable on non-owner update)
-    //   - email: string (required, valid email)
-    //   - full_name: string (required, 1..120 chars)
-    //   - status: string (required, enum: 'pending', 'under_review', 'approved', 'rejected')
-    //   - amount_requested: number (optional, >= 0)
-    //   - notes: string (optional, <= 2000 chars)
-    //   - created_at: timestamp (optional, immutable)
-    //   - updated_at: timestamp (optional)
-    //
-    // Collection: investments
-    // Document ID: {invId}
-    // Fields:
-    //   - investor_uid: string (required, immutable)
-    //   - amount: number (required, > 0)
-    //   - shares: number (optional, >= 0)
-    //   - status: string (required, enum: 'active', 'pending', 'exited', 'cancelled')
-    //   - created_at: timestamp (optional, immutable)
-    //   - updated_at: timestamp (optional)
-    //
-    // Collection: agreements
-    // Document ID: {agrId}
-    // Fields:
-    //   - investor_uid: string (required, immutable)
-    //   - title: string (required, 1..200 chars)
-    //   - file_url: string (optional, valid URL)
-    //   - fast_sign_status: string (optional, enum: 'pending', 'signed', 'declined', 'verified')
-    //   - signed_file_url: string (optional, valid URL)
-    //   - verification_evidence: map or string (optional, <= 2000 chars if string)
-    //   - signed_at: timestamp (optional)
-    //   - created_at: timestamp (optional, immutable)
-    //
-    // Collection: notices
-    // Document ID: {noticeId}
-    // Fields:
-    //   - title: string (required, 1..200 chars)
-    //   - body: string (required, 1..10000 chars)
-    //   - target_uids: list (required, <= 500 items, strings)
-    //   - created_by: string (required, uid)
-    //   - created_at: timestamp (optional, immutable)
-    //
-    // Collection: messages
-    // Document ID: {msgId}
-    // Fields:
-    //   - investor_uid: string (required, immutable)
-    //   - sender_uid: string (required, immutable)
-    //   - body: string (required, 1..5000 chars)
-    //   - created_at: timestamp (optional, immutable)
-    //
-    // Collection: proposals
-    // Document ID: {propId}
-    // Fields:
-    //   - title: string (required, 1..200 chars)
-    //   - description: string (required, 1..10000 chars)
-    //   - status: string (required, enum: 'draft', 'open', 'closed', 'passed', 'rejected')
-    //   - created_by: string (required, uid)
-    //   - created_at: timestamp (optional, immutable)
-    //
-    // Subcollection: proposals/{propId}/votes/{uid}
-    // Fields:
-    //   - uid: string (required, matches {uid})
-    //   - choice: string (required, 1..100 chars)
-    //   - created_at: timestamp (optional)
-    //
-    // Collection: governance_elections
-    // Document ID: {elecId}
-    // Fields:
-    //   - title: string (required, 1..200 chars)
-    //   - description: string (optional, <= 10000 chars)
-    //   - status: string (required, enum: 'draft', 'open', 'closed')
-    //   - candidates: list (optional, <= 100 items)
-    //   - created_at: timestamp (optional, immutable)
-    //
-    // Subcollection: governance_elections/{elecId}/votes/{uid}
-    // Fields:
-    //   - uid: string (required, matches {uid})
-    //   - candidate_id: string (required, 1..100 chars)
-    //   - created_at: timestamp (optional)
-    //
-    // Collection: withdrawals
-    // Document ID: {wdId}
-    // Fields:
-    //   - investor_uid: string (required, immutable)
-    //   - amount: number (required, > 0)
-    //   - status: string (required, enum: 'pending', 'approved', 'rejected', 'processed')
-    //   - reason: string (optional, <= 1000 chars)
-    //   - created_at: timestamp (optional, immutable)
-    //   - updated_at: timestamp (optional)
-    //
-    // Collection: audit_logs
-    // Document ID: {logId}
-    // Fields:
-    //   - actor_uid: string (required, matches request.auth.uid)
-    //   - target_uid: string (optional, string)
-    //   - action: string (required, 1..120 chars)
-    //   - details: string or map (optional)
-    //   - created_at: timestamp (optional)
-    //
-    // Collection: portal_settings
-    // Document ID: {docId}
-    // Fields:
-    //   - Arbitrary configuration fields managed by Owner
+    // Collections:
+    //   - users/{uid}                       (PII; owner/self get, owner list)
+    //   - shareholders_public/{uid}         (Non-PII directory for active shareholders)
+    //   - invitations/{inviteId}            (Unguessable active-only get; no notes)
+    //   - invitations_private/{inviteId}    (Owner-only private notes; invite_id/created_by immutable)
+    //   - applications/{appId}              (applicant_uid isolation; atomic invite batch)
+    //   - investments/{invId}               (Permanent ledger; no in-place Reversed/Repaid)
+    //   - share_allocations/{allocId}       (Append-only share history)
+    //   - agreements/{agrId}                (Immutable once signed; no Owner direct 'signed')
+    //   - notices/{noticeId}                (Broadcast 'all'+[] or 'selected'+[>=1])
+    //   - messages/{msgId}                  (1-to-1 private thread; matching sender_role)
+    //   - proposals/{propId}                (+ supports/{uid}, votes/{uid}; tallies Admin SDK only)
+    //   - removal_votes/{voteId}            (+ supports/{uid}, votes/{uid}; outcomes Admin SDK only)
+    //   - governance_elections/{elecId}     (+ votes/{uid}; outcomes Admin SDK only)
+    //   - withdrawals/{wdId}                (Per-user & global freeze gates; repaid locked)
+    //   - audit_logs/{logId}                (Append-only; created_at == request.time)
+    //   - portal_settings/governance        (Only 'governance' doc; one-way share lock)
     //
     // ===============================================================
 
     // ===============================================================
-    // Helper Functions
+    // Core Auth, Settings & Authority Helpers
     // ===============================================================
 
     function isAuthenticated() {
@@ -144,28 +48,144 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
+    function isEmailVerified() {
+      return isAuthenticated() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.get('email_verified', false) == true;
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function govSettingsPath() {
+      return /databases/$(database)/documents/portal_settings/governance;
+    }
+
+    function hasUserDoc() {
+      return isAuthenticated() && exists(userDocPath(request.auth.uid));
+    }
+
+    function getUserData() {
+      return hasUserDoc() ? get(userDocPath(request.auth.uid)).data : null;
+    }
+
     function getUserRole() {
-      return isAuthenticated() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
-        : null;
+      let data = getUserData();
+      return data != null ? data.get('role', null) : null;
+    }
+
+    function getUserSharePct() {
+      let data = getUserData();
+      return (data != null && 'share_percentage' in data && data.share_percentage is number)
+        ? data.share_percentage
+        : 0;
+    }
+
+    function getGovSetting(field, defaultVal) {
+      return exists(govSettingsPath())
+        ? (
+            get(govSettingsPath()).data.get(field, null) != null
+              ? get(govSettingsPath()).data.get(field, defaultVal)
+              : defaultVal
+          )
+        : defaultVal;
+    }
+
+    function isOwnerShareLocked() {
+      return getGovSetting('owner_share_initial_locked', false) == true;
+    }
+
+    function isAccountActive() {
+      let data = getUserData();
+      return data != null &&
+        data.get('role', null) is string &&
+        data.get('role', '') != 'suspended' &&
+        data.get('role', '') != 'removed' &&
+        data.get('account_status', 'active') != 'suspended' &&
+        data.get('account_status', 'active') != 'removed';
     }
 
     function isPortalOwner() {
-      return isAuthenticated() && (
-        request.auth.token.role == 'owner' ||
-        getUserRole() == 'owner'
-      );
+      let data = getUserData();
+      return isAuthenticated() &&
+        data != null &&
+        data.get('role', '') == 'owner' &&
+        data.get('account_status', 'active') != 'suspended' &&
+        data.get('account_status', 'active') != 'removed';
     }
 
     function isActiveShareholder() {
-      return isAuthenticated() && (
-        request.auth.token.role in ['owner', 'board_member', 'investor'] ||
-        getUserRole() in ['owner', 'board_member', 'investor']
-      );
+      let data = getUserData();
+      return isAuthenticated() &&
+        data != null &&
+        data.get('role', '') in ['owner', 'board_member', 'investor'] &&
+        data.get('account_status', 'active') != 'suspended' &&
+        data.get('account_status', 'active') != 'removed';
     }
+
+    function canUserVote() {
+      let data = getUserData();
+      return data != null &&
+        data.get('can_vote', true) != false &&
+        data.get('frozen_voting', false) != true;
+    }
+
+    function canUserCreateProposals() {
+      let data = getUserData();
+      return data != null &&
+        data.get('can_create_proposals', true) != false;
+    }
+
+    function isValidDocId(docId) {
+      return docId is string &&
+        docId.size() > 0 &&
+        docId.size() <= 128 &&
+        !docId.matches(".*[/\\\\].*") &&
+        docId != '.' &&
+        docId != '..';
+    }
+
+    function hasActiveGovernanceDoc(collectionName, docId, targetUid) {
+      return collectionName in ['removal_votes', 'governance_elections'] &&
+        isValidDocId(docId) &&
+        exists(/databases/$(database)/documents/$(collectionName)/$(docId)) &&
+        get(/databases/$(database)/documents/$(collectionName)/$(docId)).data.get('status', '') == 'passed' &&
+        (
+          get(/databases/$(database)/documents/$(collectionName)/$(docId)).data.get('target_uid', '') == targetUid ||
+          get(/databases/$(database)/documents/$(collectionName)/$(docId)).data.get('winner_uid', '') == targetUid
+        );
+    }
+
+    function hasPassedRemovalVote(voteId, targetUid, expectedTargetType) {
+      return hasActiveGovernanceDoc('removal_votes', voteId, targetUid) &&
+        get(/databases/$(database)/documents/removal_votes/$(voteId)).data.get('target_uid', '') == targetUid &&
+        get(/databases/$(database)/documents/removal_votes/$(voteId)).data.get('target_type', '') == expectedTargetType &&
+        get(/databases/$(database)/documents/removal_votes/$(voteId)).data.get('role_applied', false) != true &&
+        get(/databases/$(database)/documents/removal_votes/$(voteId)).data.get('allegation_text', '') is string &&
+        get(/databases/$(database)/documents/removal_votes/$(voteId)).data.get('allegation_text', '').size() >= 20 &&
+        get(/databases/$(database)/documents/removal_votes/$(voteId)).data.get('proof_description', '') is string &&
+        get(/databases/$(database)/documents/removal_votes/$(voteId)).data.get('proof_description', '').size() >= 10;
+    }
+
+    function hasPassedElection(elecId, winnerUid) {
+      return hasActiveGovernanceDoc('governance_elections', elecId, winnerUid) &&
+        get(/databases/$(database)/documents/governance_elections/$(elecId)).data.get('winner_uid', '') == winnerUid &&
+        get(/databases/$(database)/documents/governance_elections/$(elecId)).data.get('role_applied', false) != true &&
+        get(/databases/$(database)/documents/governance_elections/$(elecId)).data.get('min_candidate_share_pct', 0) is number &&
+        get(/databases/$(database)/documents/governance_elections/$(elecId)).data.get('min_candidate_share_pct', 0) >= 25 &&
+        get(/databases/$(database)/documents/governance_elections/$(elecId)).data.get('total_voted_share_pct', 0) is number &&
+        get(/databases/$(database)/documents/governance_elections/$(elecId)).data.get('total_voted_share_pct', 0) > 0;
+    }
+
+    // ===============================================================
+    // Primitive & Format Validators
+    // ===============================================================
 
     function isValidEmail(email) {
       return email is string &&
+        email.size() > 0 &&
         email.size() <= 254 &&
         email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
     }
@@ -173,291 +193,1510 @@ service cloud.firestore {
     function isValidUrl(url) {
       return url is string &&
         url.size() <= 2048 &&
-        (url.matches("^https://.*") || url.matches("^http://.*"));
+        url.matches("^https://.+");
     }
 
     function validStringLength(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
     function isValidOptionalString(data, field, minLen, maxLen) {
-      return !(field in data) || validStringLength(data[field], minLen, maxLen);
+      return !(field in data) || data[field] == null || validStringLength(data[field], minLen, maxLen);
+    }
+
+    function isValidOptionalUrl(data, field) {
+      return !(field in data) || data[field] == null || data[field] == '' || isValidUrl(data[field]);
+    }
+
+    function isValidOptionalEmail(data, field) {
+      return !(field in data) || data[field] == null || data[field] == '' || isValidEmail(data[field]);
+    }
+
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null ||
+        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
+    function isValidOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] == null || data[field] is timestamp;
+    }
+
+    function isValidOptionalDateOrTimestamp(data, field) {
+      return !(field in data) || data[field] == null ||
+        data[field] is timestamp ||
+        validStringLength(data[field], 0, 40);
+    }
+
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) || data[field] == null || isValidList(data[field], maxSize);
+    }
+
+    function isValidOptionalEvidence(data, field, maxStrLen, maxMapKeys) {
+      return !(field in data) || data[field] == null ||
+        (data[field] is string && data[field].size() <= maxStrLen) ||
+        (data[field] is map && data[field].size() <= maxMapKeys);
+    }
+
+    function isUnsetOrEmpty(data, field) {
+      return !(field in data) || data[field] == null || data[field] == '';
+    }
+
+    function isUnsetOrNull(data, field) {
+      return !(field in data) || data[field] == null;
+    }
+
+    function isUnsetOrFalse(data, field) {
+      return !(field in data) || data[field] == null || data[field] == false;
+    }
+
+    function isUnsetOrZero(data, field) {
+      return !(field in data) || data[field] == null || data[field] == 0;
     }
 
     function areImmutableFieldsUnchanged(fields) {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
     }
 
+    function hasValidVoteTallies(data) {
+      return data.supporting_share_pct is number &&
+        data.supporting_share_pct >= 0 && data.supporting_share_pct <= 100 &&
+        data.support_threshold_pct is number &&
+        data.support_threshold_pct >= 0 && data.support_threshold_pct <= 100 &&
+        data.majority_threshold_pct is number &&
+        data.majority_threshold_pct > 0 && data.majority_threshold_pct <= 100 &&
+        data.yes_share_pct is number && data.yes_share_pct >= 0 && data.yes_share_pct <= 100 &&
+        data.no_share_pct is number && data.no_share_pct >= 0 && data.no_share_pct <= 100 &&
+        data.abstain_share_pct is number && data.abstain_share_pct >= 0 && data.abstain_share_pct <= 100 &&
+        data.total_voted_share_pct is number && data.total_voted_share_pct >= 0 && data.total_voted_share_pct <= 100 &&
+        (data.yes_share_pct + data.no_share_pct + data.abstain_share_pct) <= 100.01 &&
+        data.total_voted_share_pct >= (data.yes_share_pct + data.no_share_pct + data.abstain_share_pct) - 0.01;
+    }
+
+    function isValidSelfSupportUpdate(supportDocPath) {
+      return request.resource.data.supporter_uids.size() == resource.data.supporter_uids.size() + 1 &&
+        request.resource.data.supporter_uids.hasAll(resource.data.supporter_uids) &&
+        !(request.auth.uid in resource.data.supporter_uids) &&
+        request.auth.uid in request.resource.data.supporter_uids &&
+        request.resource.data.supporting_share_pct >= resource.data.supporting_share_pct &&
+        request.resource.data.supporting_share_pct <= resource.data.supporting_share_pct + getUserSharePct() + 0.01 &&
+        (
+          !('accepted_uids' in request.resource.data.diff(resource.data).affectedKeys()) ||
+          (
+            request.resource.data.accepted_uids is list &&
+            request.resource.data.accepted_uids.hasAll(resource.data.get('accepted_uids', [])) &&
+            request.resource.data.accepted_uids.size() <= resource.data.get('accepted_uids', []).size() + 1 &&
+            request.auth.uid in request.resource.data.accepted_uids
+          )
+        ) &&
+        existsAfter(supportDocPath);
+    }
+
+    function isFieldNonReduced(field) {
+      return !(field in resource.data) ||
+        !(resource.data[field] is number) ||
+        (
+          field in request.resource.data &&
+          request.resource.data[field] is number &&
+          (resource.data[field] <= 0 || request.resource.data[field] >= resource.data[field])
+        );
+    }
+
+    function isSafeNonOwnerAuditAction() {
+      return request.resource.data.get('category', '') == 'governance' &&
+        request.resource.data.action in [
+          'PROPOSAL_CREATED', 'PROPOSAL_SUPPORTED', 'PROPOSAL_VOTE_CAST',
+          'SHAREHOLDERS_INVITED_TO_VOTE', 'REMOVAL_MOTION_SUPPORTED',
+          'REMOVAL_VOTE_CAST', 'ELECTION_CREATED', 'ELECTION_OPENED',
+          'ELECTION_VOTE_CAST'
+        ];
+    }
+
     // ===============================================================
-    // Domain Validators
+    // Domain Validators (Called in BOTH create and update)
     // ===============================================================
 
     function isValidUser(data, uid) {
       return data.keys().hasAll(['uid', 'email', 'role']) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'display_name', 'full_name', 'mobile', 'address',
+          'occupation', 'organisation', 'role', 'account_status',
+          'share_percentage', 'verified_investment_inr',
+          'can_invest', 'can_withdraw', 'can_vote', 'can_create_proposals',
+          'frozen_investments', 'frozen_withdrawals', 'frozen_voting', 'frozen_reason',
+          'suspension_reason', 'removal_vote_id', 'governance_event_id',
+          'former_owner', 'eligible_owner_candidate', 'owner_share_initial_changed',
+          'application_id', 'invite_token', 'notes',
+          'activated_at', 'suspended_at', 'last_login_at', 'created_at', 'updated_at'
+        ]) &&
+        validStringLength(data.uid, 1, 128) &&
         data.uid == uid &&
         isValidEmail(data.email) &&
-        data.role in ['owner', 'board_member', 'investor', 'applicant', 'suspended'] &&
-        isValidOptionalString(data, 'display_name', 1, 100);
+        isValidOptionalString(data, 'display_name', 0, 120) &&
+        isValidOptionalString(data, 'full_name', 0, 120) &&
+        isValidOptionalString(data, 'mobile', 0, 30) &&
+        isValidOptionalString(data, 'address', 0, 500) &&
+        isValidOptionalString(data, 'occupation', 0, 120) &&
+        isValidOptionalString(data, 'organisation', 0, 200) &&
+        data.role in ['owner', 'board_member', 'investor', 'applicant', 'suspended', 'removed'] &&
+        (!('account_status' in data) || data.account_status in ['pending', 'active', 'frozen', 'suspended', 'removed']) &&
+        isValidOptionalNumber(data, 'share_percentage', 0, 100) &&
+        isValidOptionalNumber(data, 'verified_investment_inr', 0, 100000000000) &&
+        isValidOptionalBool(data, 'can_invest') &&
+        isValidOptionalBool(data, 'can_withdraw') &&
+        isValidOptionalBool(data, 'can_vote') &&
+        isValidOptionalBool(data, 'can_create_proposals') &&
+        isValidOptionalBool(data, 'frozen_investments') &&
+        isValidOptionalBool(data, 'frozen_withdrawals') &&
+        isValidOptionalBool(data, 'frozen_voting') &&
+        isValidOptionalString(data, 'frozen_reason', 0, 500) &&
+        isValidOptionalString(data, 'suspension_reason', 0, 500) &&
+        isValidOptionalString(data, 'removal_vote_id', 1, 128) &&
+        isValidOptionalString(data, 'governance_event_id', 1, 128) &&
+        isValidOptionalBool(data, 'former_owner') &&
+        isValidOptionalBool(data, 'eligible_owner_candidate') &&
+        isValidOptionalBool(data, 'owner_share_initial_changed') &&
+        isValidOptionalString(data, 'application_id', 1, 128) &&
+        isValidOptionalString(data, 'invite_token', 0, 128) &&
+        isValidOptionalString(data, 'notes', 0, 2000) &&
+        isValidOptionalTimestamp(data, 'activated_at') &&
+        isValidOptionalTimestamp(data, 'suspended_at') &&
+        isValidOptionalTimestamp(data, 'last_login_at') &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'updated_at');
+    }
+
+    function isValidSelfRegisteredUser(data, uid) {
+      return isValidUser(data, uid) &&
+        data.keys().hasAll([
+          'account_status', 'share_percentage', 'verified_investment_inr',
+          'can_invest', 'can_withdraw', 'can_vote', 'can_create_proposals'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'display_name', 'full_name', 'mobile', 'address',
+          'occupation', 'organisation', 'role', 'account_status',
+          'share_percentage', 'verified_investment_inr',
+          'can_invest', 'can_withdraw', 'can_vote', 'can_create_proposals',
+          'invite_token', 'last_login_at', 'created_at', 'updated_at'
+        ]) &&
+        data.role == 'applicant' &&
+        data.account_status == 'pending' &&
+        data.share_percentage == 0 &&
+        data.verified_investment_inr == 0 &&
+        data.can_invest == false &&
+        data.can_withdraw == false &&
+        data.can_vote == false &&
+        data.can_create_proposals == false &&
+        isEmailVerified() &&
+        data.email.lower() == request.auth.token.email.lower();
+    }
+
+    function isValidPublicShareholder(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'display_name', 'role', 'share_percentage',
+          'account_status', 'eligible_owner_candidate'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'display_name', 'role', 'share_percentage',
+          'account_status', 'eligible_owner_candidate', 'governance_event_id', 'updated_at'
+        ]) &&
+        validStringLength(data.uid, 1, 128) &&
+        data.uid == uid &&
+        validStringLength(data.display_name, 1, 120) &&
+        data.role in ['owner', 'board_member', 'investor', 'applicant', 'suspended', 'removed'] &&
+        data.share_percentage is number && data.share_percentage >= 0 && data.share_percentage <= 100 &&
+        data.account_status in ['pending', 'active', 'frozen', 'suspended', 'removed'] &&
+        data.eligible_owner_candidate is bool &&
+        isValidOptionalString(data, 'governance_event_id', 1, 128) &&
+        isValidOptionalTimestamp(data, 'updated_at');
     }
 
     function isValidInvitation(data) {
       return data.keys().hasAll(['email', 'role', 'status', 'invited_by']) &&
+        data.keys().hasOnly([
+          'email', 'invited_name', 'role', 'status', 'invited_by',
+          'application_id', 'applicant_uid', 'expires_at',
+          'created_at', 'submitted_at'
+        ]) &&
         isValidEmail(data.email) &&
-        data.role in ['board_member', 'investor', 'applicant'] &&
-        data.status in ['pending', 'accepted', 'revoked', 'expired'] &&
-        validStringLength(data.invited_by, 1, 128);
+        isValidOptionalString(data, 'invited_name', 0, 120) &&
+        data.role in ['investor', 'board_member', 'applicant'] &&
+        data.status in ['Invitation Sent', 'Application Submitted', 'Revoked', 'Expired'] &&
+        validStringLength(data.invited_by, 1, 128) &&
+        isValidOptionalString(data, 'application_id', 1, 128) &&
+        isValidOptionalString(data, 'applicant_uid', 1, 128) &&
+        isValidOptionalTimestamp(data, 'expires_at') &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'submitted_at');
+    }
+
+    function isValidInvitationPrivate(data, inviteId) {
+      return data.keys().hasAll(['invite_id', 'created_by']) &&
+        data.keys().hasOnly(['invite_id', 'notes', 'created_by', 'updated_by', 'created_at', 'updated_at']) &&
+        isValidDocId(data.invite_id) &&
+        data.invite_id == inviteId &&
+        validStringLength(data.created_by, 1, 128) &&
+        isValidOptionalString(data, 'notes', 0, 2000) &&
+        isValidOptionalString(data, 'updated_by', 1, 128) &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'updated_at');
     }
 
     function isValidApplication(data) {
-      return data.keys().hasAll(['applicant_uid', 'email', 'full_name', 'status']) &&
+      return data.keys().hasAll([
+          'applicant_uid', 'full_name', 'email',
+          'proposed_amount_inr', 'category', 'terms_accepted', 'status'
+        ]) &&
+        data.keys().hasOnly([
+          'invite_token', 'applicant_uid', 'full_name', 'email', 'mobile',
+          'address', 'occupation', 'organisation', 'proposed_amount_inr',
+          'category', 'source_of_funds', 'purpose', 'additional_info',
+          'document_url', 'document_name', 'terms_accepted', 'status',
+          'owner_notes', 'info_request_message', 'applicant_response',
+          'approved_amount_inr', 'approved_category', 'assigned_equity_pct',
+          'payment_ref', 'payment_method', 'payment_date', 'payment_verified',
+          'agreement_id', 'verified_by', 'verified_at', 'activated_at',
+          'created_at', 'updated_at'
+        ]) &&
+        isValidOptionalString(data, 'invite_token', 0, 128) &&
         validStringLength(data.applicant_uid, 1, 128) &&
-        isValidEmail(data.email) &&
         validStringLength(data.full_name, 1, 120) &&
-        data.status in ['pending', 'under_review', 'approved', 'rejected'] &&
-        (!('amount_requested' in data) || (data.amount_requested is number && data.amount_requested >= 0)) &&
-        isValidOptionalString(data, 'notes', 0, 2000);
+        isValidEmail(data.email) &&
+        isValidOptionalString(data, 'mobile', 0, 30) &&
+        isValidOptionalString(data, 'address', 0, 500) &&
+        isValidOptionalString(data, 'occupation', 0, 120) &&
+        isValidOptionalString(data, 'organisation', 0, 200) &&
+        data.proposed_amount_inr is number && data.proposed_amount_inr > 0 && data.proposed_amount_inr <= 100000000000 &&
+        data.category in ['Equity', 'Loan', 'Donation'] &&
+        isValidOptionalString(data, 'source_of_funds', 0, 1000) &&
+        isValidOptionalString(data, 'purpose', 0, 2000) &&
+        isValidOptionalString(data, 'additional_info', 0, 3000) &&
+        isValidOptionalUrl(data, 'document_url') &&
+        isValidOptionalString(data, 'document_name', 0, 255) &&
+        data.terms_accepted is bool &&
+        data.status in [
+          'Invitation Sent', 'Application Submitted', 'Under Investigation',
+          'Additional Information Required', 'Approved', 'Rejected',
+          'Investment Pending', 'Investment Verified', 'Account Activated'
+        ] &&
+        isValidOptionalString(data, 'owner_notes', 0, 4000) &&
+        isValidOptionalString(data, 'info_request_message', 0, 2000) &&
+        isValidOptionalString(data, 'applicant_response', 0, 4000) &&
+        isValidOptionalNumber(data, 'approved_amount_inr', 0, 100000000000) &&
+        (!('approved_category' in data) || data.approved_category == null || data.approved_category == '' || data.approved_category in ['Equity', 'Loan', 'Donation']) &&
+        isValidOptionalNumber(data, 'assigned_equity_pct', 0, 100) &&
+        isValidOptionalString(data, 'payment_ref', 0, 128) &&
+        isValidOptionalString(data, 'payment_method', 0, 80) &&
+        isValidOptionalDateOrTimestamp(data, 'payment_date') &&
+        isValidOptionalBool(data, 'payment_verified') &&
+        isValidOptionalString(data, 'agreement_id', 0, 128) &&
+        isValidOptionalString(data, 'verified_by', 0, 128) &&
+        isValidOptionalTimestamp(data, 'verified_at') &&
+        isValidOptionalTimestamp(data, 'activated_at') &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'updated_at');
     }
 
     function isValidInvestment(data) {
-      return data.keys().hasAll(['investor_uid', 'amount', 'status']) &&
+      return data.keys().hasAll([
+          'investor_uid', 'category', 'entry_type', 'amount_inr', 'status', 'verified_by'
+        ]) &&
+        data.keys().hasOnly([
+          'investor_uid', 'investor_name', 'category', 'entry_type',
+          'amount_inr', 'equity_pct', 'payment_ref', 'payment_method',
+          'payment_date', 'reason', 'parent_entry_id', 'application_id',
+          'status', 'verified_by', 'created_at', 'updated_at'
+        ]) &&
         validStringLength(data.investor_uid, 1, 128) &&
-        data.amount is number && data.amount > 0 &&
-        (!('shares' in data) || (data.shares is number && data.shares >= 0)) &&
-        data.status in ['active', 'pending', 'exited', 'cancelled'];
+        isValidOptionalString(data, 'investor_name', 0, 120) &&
+        data.category in ['Equity', 'Loan', 'Donation'] &&
+        data.entry_type in ['investment', 'correction', 'reversal', 'repayment'] &&
+        data.amount_inr is number &&
+        data.amount_inr >= -100000000000 &&
+        data.amount_inr <= 100000000000 &&
+        data.amount_inr != 0 &&
+        (data.entry_type != 'investment' || data.amount_inr > 0) &&
+        (data.entry_type != 'repayment' || data.amount_inr < 0) &&
+        isValidOptionalNumber(data, 'equity_pct', -100, 100) &&
+        isValidOptionalString(data, 'payment_ref', 0, 128) &&
+        isValidOptionalString(data, 'payment_method', 0, 80) &&
+        isValidOptionalDateOrTimestamp(data, 'payment_date') &&
+        isValidOptionalString(data, 'reason', 0, 1000) &&
+        (
+          data.entry_type == 'investment' ||
+          ('reason' in data && validStringLength(data.reason, 5, 1000))
+        ) &&
+        isValidOptionalString(data, 'parent_entry_id', 1, 128) &&
+        isValidOptionalString(data, 'application_id', 1, 128) &&
+        data.status in [
+          'Investment Pending', 'Investment Verified', 'Active',
+          'Reversed', 'Repaid', 'Correction'
+        ] &&
+        validStringLength(data.verified_by, 1, 128) &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'updated_at');
+    }
+
+    function isValidShareAllocation(data) {
+      return data.keys().hasAll([
+          'target_uid', 'previous_share_pct', 'new_share_pct',
+          'delta_pct', 'change_type', 'reason', 'actor_uid'
+        ]) &&
+        data.keys().hasOnly([
+          'target_uid', 'target_name', 'previous_share_pct', 'new_share_pct',
+          'delta_pct', 'change_type', 'reason', 'equity_funding_target_inr',
+          'actor_uid', 'governance_event_id', 'created_at'
+        ]) &&
+        isValidDocId(data.target_uid) &&
+        isValidOptionalString(data, 'target_name', 0, 120) &&
+        data.previous_share_pct is number && data.previous_share_pct >= 0 && data.previous_share_pct <= 100 &&
+        data.new_share_pct is number && data.new_share_pct >= 0 && data.new_share_pct <= 100 &&
+        data.delta_pct is number && data.delta_pct >= -100 && data.delta_pct <= 100 &&
+        math.abs((data.new_share_pct - data.previous_share_pct) - data.delta_pct) < 0.01 &&
+        data.change_type in [
+          'initial_owner_adjustment', 'equity_allocation',
+          'manual_adjustment', 'reversal', 'governance_role_change'
+        ] &&
+        validStringLength(data.reason, 5, 1000) &&
+        isValidOptionalNumber(data, 'equity_funding_target_inr', 0, 100000000000) &&
+        validStringLength(data.actor_uid, 1, 128) &&
+        isValidOptionalString(data, 'governance_event_id', 1, 128) &&
+        isValidOptionalTimestamp(data, 'created_at');
     }
 
     function isValidAgreement(data) {
-      return data.keys().hasAll(['investor_uid', 'title']) &&
+      return data.keys().hasAll([
+          'investor_uid', 'title', 'category', 'fast_sign_status', 'uploaded_by'
+        ]) &&
+        data.keys().hasOnly([
+          'investor_uid', 'investor_name', 'title', 'category', 'description',
+          'file_url', 'file_name', 'document_text', 'fast_sign_status',
+          'envelope_id', 'signed_file_url', 'verification_evidence',
+          'rejection_reason', 'sent_at', 'signed_at', 'uploaded_by',
+          'created_at', 'updated_at'
+        ]) &&
         validStringLength(data.investor_uid, 1, 128) &&
+        isValidOptionalString(data, 'investor_name', 0, 120) &&
         validStringLength(data.title, 1, 200) &&
-        (!('file_url' in data) || isValidUrl(data.file_url)) &&
-        (!('fast_sign_status' in data) || data.fast_sign_status in ['pending', 'signed', 'declined', 'verified']) &&
-        (!('signed_file_url' in data) || isValidUrl(data.signed_file_url)) &&
-        (!('verification_evidence' in data) ||
-          (data.verification_evidence is string && data.verification_evidence.size() <= 2000) ||
-          (data.verification_evidence is map && data.verification_evidence.size() <= 20)) &&
-        (!('signed_at' in data) || data.signed_at is timestamp);
+        data.category in ['Equity', 'Loan', 'Donation', 'Governance', 'NDA', 'General'] &&
+        isValidOptionalString(data, 'description', 0, 2000) &&
+        isValidOptionalUrl(data, 'file_url') &&
+        isValidOptionalString(data, 'file_name', 0, 255) &&
+        isValidOptionalString(data, 'document_text', 0, 50000) &&
+        data.fast_sign_status in ['pending', 'sent', 'signed', 'rejected', 'expired'] &&
+        isValidOptionalString(data, 'envelope_id', 0, 128) &&
+        isValidOptionalUrl(data, 'signed_file_url') &&
+        isValidOptionalEvidence(data, 'verification_evidence', 2000, 20) &&
+        isValidOptionalString(data, 'rejection_reason', 0, 1000) &&
+        isValidOptionalTimestamp(data, 'sent_at') &&
+        isValidOptionalTimestamp(data, 'signed_at') &&
+        validStringLength(data.uploaded_by, 1, 128) &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'updated_at');
     }
 
     function isValidNotice(data) {
-      return data.keys().hasAll(['title', 'body', 'target_uids', 'created_by']) &&
+      return data.keys().hasAll([
+          'title', 'body', 'priority', 'target_scope', 'target_uids', 'created_by'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'body', 'priority', 'target_scope', 'target_uids',
+          'created_by', 'created_at', 'updated_at'
+        ]) &&
         validStringLength(data.title, 1, 200) &&
         validStringLength(data.body, 1, 10000) &&
-        data.target_uids is list && data.target_uids.size() <= 500 &&
-        validStringLength(data.created_by, 1, 128);
+        data.priority in ['normal', 'important', 'urgent'] &&
+        data.target_scope in ['all', 'selected'] &&
+        isValidList(data.target_uids, 500) &&
+        (
+          (data.target_scope == 'all' && data.target_uids.size() == 0) ||
+          (data.target_scope == 'selected' && data.target_uids.size() > 0)
+        ) &&
+        validStringLength(data.created_by, 1, 128) &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'updated_at');
     }
 
     function isValidMessage(data) {
-      return data.keys().hasAll(['investor_uid', 'sender_uid', 'body']) &&
+      return data.keys().hasAll([
+          'investor_uid', 'sender_uid', 'sender_role', 'body', 'read_by_owner', 'read_by_investor'
+        ]) &&
+        data.keys().hasOnly([
+          'investor_uid', 'sender_uid', 'sender_name', 'sender_role',
+          'subject', 'body', 'read_by_owner', 'read_by_investor', 'created_at'
+        ]) &&
         validStringLength(data.investor_uid, 1, 128) &&
         validStringLength(data.sender_uid, 1, 128) &&
-        validStringLength(data.body, 1, 5000);
+        isValidOptionalString(data, 'sender_name', 0, 120) &&
+        data.sender_role in ['owner', 'board_member', 'investor', 'applicant'] &&
+        isValidOptionalString(data, 'subject', 0, 200) &&
+        validStringLength(data.body, 1, 5000) &&
+        data.read_by_owner is bool &&
+        data.read_by_investor is bool &&
+        isValidOptionalTimestamp(data, 'created_at');
     }
 
     function isValidProposal(data) {
-      return data.keys().hasAll(['title', 'description', 'status', 'created_by']) &&
+      return data.keys().hasAll([
+          'title', 'description', 'category', 'created_by',
+          'supporting_share_pct', 'supporter_uids',
+          'support_threshold_pct', 'majority_threshold_pct',
+          'starts_at', 'ends_at', 'status',
+          'yes_share_pct', 'no_share_pct', 'abstain_share_pct', 'total_voted_share_pct'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'description', 'category', 'created_by', 'creator_name',
+          'creator_share_pct', 'supporting_share_pct', 'supporter_uids',
+          'invited_uids', 'accepted_uids', 'support_threshold_pct',
+          'majority_threshold_pct', 'starts_at', 'ends_at', 'status',
+          'yes_share_pct', 'no_share_pct', 'abstain_share_pct', 'total_voted_share_pct',
+          'result_summary', 'declared_at', 'created_at', 'updated_at'
+        ]) &&
         validStringLength(data.title, 1, 200) &&
         validStringLength(data.description, 1, 10000) &&
-        data.status in ['draft', 'open', 'closed', 'passed', 'rejected'] &&
-        validStringLength(data.created_by, 1, 128);
+        data.category in ['General', 'Budget', 'Policy', 'Funding', 'Partnership', 'Governance'] &&
+        validStringLength(data.created_by, 1, 128) &&
+        isValidOptionalString(data, 'creator_name', 0, 120) &&
+        isValidOptionalNumber(data, 'creator_share_pct', 0, 100) &&
+        isValidList(data.supporter_uids, 500) &&
+        isValidOptionalList(data, 'invited_uids', 500) &&
+        isValidOptionalList(data, 'accepted_uids', 500) &&
+        data.starts_at is timestamp &&
+        data.ends_at is timestamp &&
+        data.ends_at > data.starts_at &&
+        data.status in ['gathering_support', 'open', 'passed', 'rejected', 'expired', 'cancelled'] &&
+        hasValidVoteTallies(data) &&
+        isValidOptionalString(data, 'result_summary', 0, 2000) &&
+        isValidOptionalTimestamp(data, 'declared_at') &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'updated_at');
     }
 
-    function isValidProposalVote(data, uid) {
-      return data.keys().hasAll(['uid', 'choice']) &&
+    function isValidSupportDoc(data, uid) {
+      return data.keys().hasAll(['uid']) &&
+        data.keys().hasOnly(['uid', 'display_name', 'share_pct', 'accepted', 'message', 'accepted_at', 'created_at']) &&
         data.uid == uid &&
-        validStringLength(data.choice, 1, 100);
+        isValidOptionalString(data, 'display_name', 0, 120) &&
+        (!('share_pct' in data) || data.share_pct == null || (data.share_pct is number && data.share_pct == getUserSharePct())) &&
+        isValidOptionalBool(data, 'accepted') &&
+        isValidOptionalString(data, 'message', 0, 500) &&
+        (!('accepted_at' in data) || data.accepted_at == request.time) &&
+        (!('created_at' in data) || data.created_at == request.time);
+    }
+
+    function isValidBallot(data, uid) {
+      return data.keys().hasAll(['uid', 'choice', 'share_pct']) &&
+        data.keys().hasOnly(['uid', 'choice', 'share_pct', 'voter_name', 'comment', 'voted_at', 'created_at']) &&
+        data.uid == uid &&
+        data.choice in ['yes', 'no', 'abstain'] &&
+        data.share_pct is number && data.share_pct >= 0 && data.share_pct <= 100 &&
+        data.share_pct == getUserSharePct() &&
+        isValidOptionalString(data, 'voter_name', 0, 120) &&
+        isValidOptionalString(data, 'comment', 0, 1000) &&
+        (!('voted_at' in data) || data.voted_at == request.time) &&
+        (!('created_at' in data) || data.created_at == request.time);
+    }
+
+    function isValidRemovalVote(data) {
+      return data.keys().hasAll([
+          'target_type', 'target_uid', 'allegation_category', 'allegation_text',
+          'proof_description', 'created_by', 'supporting_share_pct', 'supporter_uids',
+          'support_threshold_pct', 'majority_threshold_pct',
+          'starts_at', 'ends_at', 'status',
+          'yes_share_pct', 'no_share_pct', 'abstain_share_pct', 'total_voted_share_pct'
+        ]) &&
+        data.keys().hasOnly([
+          'target_type', 'target_uid', 'target_name', 'target_share_pct',
+          'allegation_category', 'allegation_text', 'proof_description',
+          'proof_url', 'proof_file_name', 'created_by', 'creator_name',
+          'supporting_share_pct', 'supporter_uids', 'invited_uids', 'accepted_uids',
+          'support_threshold_pct', 'majority_threshold_pct',
+          'starts_at', 'ends_at', 'status',
+          'yes_share_pct', 'no_share_pct', 'abstain_share_pct', 'total_voted_share_pct',
+          'result_summary', 'declared_at', 'role_applied', 'created_at', 'updated_at'
+        ]) &&
+        data.target_type in ['owner', 'investor'] &&
+        isValidDocId(data.target_uid) &&
+        isValidOptionalString(data, 'target_name', 0, 120) &&
+        isValidOptionalNumber(data, 'target_share_pct', 0, 100) &&
+        validStringLength(data.allegation_category, 3, 120) &&
+        validStringLength(data.allegation_text, 20, 5000) &&
+        validStringLength(data.proof_description, 10, 3000) &&
+        isValidOptionalUrl(data, 'proof_url') &&
+        isValidOptionalString(data, 'proof_file_name', 0, 255) &&
+        validStringLength(data.created_by, 1, 128) &&
+        isValidOptionalString(data, 'creator_name', 0, 120) &&
+        isValidList(data.supporter_uids, 500) &&
+        isValidOptionalList(data, 'invited_uids', 500) &&
+        isValidOptionalList(data, 'accepted_uids', 500) &&
+        data.starts_at is timestamp &&
+        data.ends_at is timestamp &&
+        data.ends_at > data.starts_at &&
+        data.status in ['gathering_support', 'open', 'passed', 'rejected', 'expired'] &&
+        hasValidVoteTallies(data) &&
+        isValidOptionalString(data, 'result_summary', 0, 2000) &&
+        isValidOptionalTimestamp(data, 'declared_at') &&
+        isValidOptionalBool(data, 'role_applied') &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'updated_at');
     }
 
     function isValidElection(data) {
-      return data.keys().hasAll(['title', 'status']) &&
+      return data.keys().hasAll([
+          'title', 'created_by', 'status', 'min_candidate_share_pct',
+          'majority_threshold_pct', 'candidates', 'starts_at', 'ends_at',
+          'total_voted_share_pct'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'description', 'created_by', 'creator_name', 'status',
+          'min_candidate_share_pct', 'majority_threshold_pct', 'candidates',
+          'starts_at', 'ends_at', 'winner_uid', 'winner_name', 'winner_share_pct',
+          'total_voted_share_pct', 'result_summary', 'declared_at',
+          'role_applied', 'created_at', 'updated_at'
+        ]) &&
         validStringLength(data.title, 1, 200) &&
         isValidOptionalString(data, 'description', 0, 10000) &&
-        data.status in ['draft', 'open', 'closed'] &&
-        (!('candidates' in data) || (data.candidates is list && data.candidates.size() <= 100));
+        validStringLength(data.created_by, 1, 128) &&
+        isValidOptionalString(data, 'creator_name', 0, 120) &&
+        data.status in ['nominations', 'open', 'passed', 'no_winner', 'expired', 'cancelled'] &&
+        data.min_candidate_share_pct is number &&
+        data.min_candidate_share_pct >= 25 && data.min_candidate_share_pct <= 100 &&
+        data.majority_threshold_pct is number &&
+        data.majority_threshold_pct > 0 && data.majority_threshold_pct <= 100 &&
+        isValidList(data.candidates, 50) &&
+        data.starts_at is timestamp &&
+        data.ends_at is timestamp &&
+        data.ends_at > data.starts_at &&
+        isValidOptionalString(data, 'winner_uid', 1, 128) &&
+        isValidOptionalString(data, 'winner_name', 0, 120) &&
+        isValidOptionalNumber(data, 'winner_share_pct', 0, 100) &&
+        data.total_voted_share_pct is number &&
+        data.total_voted_share_pct >= 0 && data.total_voted_share_pct <= 100 &&
+        isValidOptionalString(data, 'result_summary', 0, 2000) &&
+        isValidOptionalTimestamp(data, 'declared_at') &&
+        isValidOptionalBool(data, 'role_applied') &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'updated_at');
     }
 
     function isValidElectionVote(data, uid) {
-      return data.keys().hasAll(['uid', 'candidate_id']) &&
+      return data.keys().hasAll(['uid', 'candidate_uid']) &&
+        data.keys().hasOnly([
+          'uid', 'candidate_uid', 'candidate_name', 'share_pct',
+          'voter_name', 'voted_at', 'created_at'
+        ]) &&
         data.uid == uid &&
-        validStringLength(data.candidate_id, 1, 100);
+        isValidDocId(data.candidate_uid) &&
+        isValidOptionalString(data, 'candidate_name', 0, 120) &&
+        (!('share_pct' in data) || data.share_pct == null || (data.share_pct is number && data.share_pct == getUserSharePct())) &&
+        isValidOptionalString(data, 'voter_name', 0, 120) &&
+        (!('voted_at' in data) || data.voted_at == request.time) &&
+        (!('created_at' in data) || data.created_at == request.time);
     }
 
     function isValidWithdrawal(data) {
-      return data.keys().hasAll(['investor_uid', 'amount', 'status']) &&
+      return data.keys().hasAll([
+          'investor_uid', 'category', 'amount_inr', 'reason',
+          'agreement_acknowledged', 'status'
+        ]) &&
+        data.keys().hasOnly([
+          'investor_uid', 'investor_name', 'category', 'amount_inr', 'reason',
+          'bank_or_upi_details', 'agreement_acknowledged', 'status',
+          'owner_notes', 'applicant_response', 'repayment_ref',
+          'repayment_date', 'repayment_amount_inr', 'repayment_note',
+          'processed_by', 'processed_at', 'created_at', 'updated_at'
+        ]) &&
         validStringLength(data.investor_uid, 1, 128) &&
-        data.amount is number && data.amount > 0 &&
-        data.status in ['pending', 'approved', 'rejected', 'processed'] &&
-        isValidOptionalString(data, 'reason', 0, 1000);
+        isValidOptionalString(data, 'investor_name', 0, 120) &&
+        data.category in ['Equity', 'Loan', 'Donation'] &&
+        data.amount_inr is number && data.amount_inr > 0 && data.amount_inr <= 100000000000 &&
+        validStringLength(data.reason, 1, 2000) &&
+        isValidOptionalString(data, 'bank_or_upi_details', 0, 500) &&
+        data.agreement_acknowledged is bool &&
+        data.status in ['pending', 'info_required', 'approved', 'rejected', 'repaid'] &&
+        isValidOptionalString(data, 'owner_notes', 0, 2000) &&
+        isValidOptionalString(data, 'applicant_response', 0, 2000) &&
+        isValidOptionalString(data, 'repayment_ref', 0, 128) &&
+        isValidOptionalDateOrTimestamp(data, 'repayment_date') &&
+        isValidOptionalNumber(data, 'repayment_amount_inr', 0, 100000000000) &&
+        isValidOptionalString(data, 'repayment_note', 0, 1000) &&
+        isValidOptionalString(data, 'processed_by', 0, 128) &&
+        isValidOptionalTimestamp(data, 'processed_at') &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'updated_at');
     }
 
     function isValidAuditLog(data) {
-      return data.keys().hasAll(['actor_uid', 'action']) &&
-        data.actor_uid == request.auth.uid &&
+      return data.keys().hasAll(['action', 'actor_uid', 'created_at']) &&
+        data.keys().hasOnly([
+          'action', 'category', 'actor_uid', 'actor_email',
+          'actor_role', 'target_uid', 'details', 'created_at'
+        ]) &&
         validStringLength(data.action, 1, 120) &&
-        isValidOptionalString(data, 'target_uid', 1, 128);
+        isValidOptionalString(data, 'category', 0, 80) &&
+        validStringLength(data.actor_uid, 1, 128) &&
+        data.actor_uid == request.auth.uid &&
+        isValidOptionalEmail(data, 'actor_email') &&
+        (
+          isUnsetOrEmpty(data, 'actor_email') ||
+          (
+            'email' in request.auth.token &&
+            request.auth.token.email is string &&
+            data.actor_email.lower() == request.auth.token.email.lower()
+          )
+        ) &&
+        isValidOptionalString(data, 'actor_role', 0, 40) &&
+        (
+          isUnsetOrNull(data, 'actor_role') ||
+          data.actor_role == getUserRole()
+        ) &&
+        isValidOptionalString(data, 'target_uid', 0, 128) &&
+        isValidOptionalEvidence(data, 'details', 4000, 40) &&
+        data.created_at == request.time;
+    }
+
+    function isValidPortalSettings(data) {
+      return data.keys().hasOnly([
+          'owner_share_initial_locked', 'owner_share_locked_at', 'owner_share_locked_by',
+          'initial_owner_share_pct', 'owner_default_share_pct', 'owner_share_pct', 'investor_pool_max_pct',
+          'equity_funding_target_inr', 'proposal_support_min_pct',
+          'owner_candidate_min_share_pct', 'removal_support_min_pct',
+          'majority_threshold_pct', 'voting_duration_days',
+          'portal_name', 'company_name', 'contact_email', 'support_email',
+          'intra_fast_sign_enabled', 'intra_fast_sign_base_url',
+          'allow_new_applications', 'allow_withdrawals',
+          'investments_frozen', 'withdrawals_frozen', 'maintenance_mode',
+          'terms_version', 'terms_text', 'updated_by', 'created_at', 'updated_at'
+        ]) &&
+        isValidOptionalBool(data, 'owner_share_initial_locked') &&
+        isValidOptionalTimestamp(data, 'owner_share_locked_at') &&
+        isValidOptionalString(data, 'owner_share_locked_by', 1, 128) &&
+        isValidOptionalNumber(data, 'initial_owner_share_pct', 0, 100) &&
+        isValidOptionalNumber(data, 'owner_default_share_pct', 0, 100) &&
+        isValidOptionalNumber(data, 'owner_share_pct', 0, 100) &&
+        isValidOptionalNumber(data, 'investor_pool_max_pct', 0, 100) &&
+        (
+          !('owner_default_share_pct' in data && data.owner_default_share_pct is number &&
+            'investor_pool_max_pct' in data && data.investor_pool_max_pct is number) ||
+          (data.owner_default_share_pct + data.investor_pool_max_pct) <= 100.0001
+        ) &&
+        isValidOptionalNumber(data, 'equity_funding_target_inr', 0, 100000000000) &&
+        isValidOptionalNumber(data, 'proposal_support_min_pct', 30, 100) &&
+        isValidOptionalNumber(data, 'owner_candidate_min_share_pct', 25, 100) &&
+        isValidOptionalNumber(data, 'removal_support_min_pct', 30, 100) &&
+        isValidOptionalNumber(data, 'majority_threshold_pct', 50, 100) &&
+        isValidOptionalNumber(data, 'voting_duration_days', 1, 365) &&
+        isValidOptionalString(data, 'portal_name', 1, 120) &&
+        isValidOptionalString(data, 'company_name', 1, 200) &&
+        isValidOptionalEmail(data, 'contact_email') &&
+        isValidOptionalEmail(data, 'support_email') &&
+        isValidOptionalBool(data, 'intra_fast_sign_enabled') &&
+        isValidOptionalUrl(data, 'intra_fast_sign_base_url') &&
+        isValidOptionalBool(data, 'allow_new_applications') &&
+        isValidOptionalBool(data, 'allow_withdrawals') &&
+        isValidOptionalBool(data, 'investments_frozen') &&
+        isValidOptionalBool(data, 'withdrawals_frozen') &&
+        isValidOptionalBool(data, 'maintenance_mode') &&
+        isValidOptionalString(data, 'terms_version', 0, 40) &&
+        isValidOptionalString(data, 'terms_text', 0, 50000) &&
+        isValidOptionalString(data, 'updated_by', 1, 128) &&
+        isValidOptionalTimestamp(data, 'created_at') &&
+        isValidOptionalTimestamp(data, 'updated_at');
     }
 
     // ===============================================================
     // Collection Rules
     // ===============================================================
 
-    // users/{uid}: Investors/users can only read their own doc; Owner can read/write all.
+    // users/{uid}: PII protected; immutable email; equity preserved even on removal vote.
     match /users/{uid} {
-      allow read: if isOwner(uid) || isPortalOwner();
-      allow create: if isPortalOwner() && isValidUser(request.resource.data, uid);
-      allow update: if isPortalOwner() && isValidUser(request.resource.data, uid) &&
-        areImmutableFieldsUnchanged(['uid', 'created_at']);
-      allow delete: if isPortalOwner();
-    }
+      allow get: if isOwner(uid) || isPortalOwner();
+      allow list: if isPortalOwner();
 
-    // invitations/{inviteId}: Owner can read/write; anyone authenticated or with matching email can read.
-    match /invitations/{inviteId} {
-      allow read: if isAuthenticated() && (
-        isPortalOwner() ||
-        request.auth.token.email == resource.data.email ||
-        isAuthenticated()
+      allow create: if (
+        (isPortalOwner() &&
+          isValidUser(request.resource.data, uid) &&
+          request.resource.data.role in ['board_member', 'investor', 'applicant', 'suspended'] &&
+          request.resource.data.get('share_percentage', 0) <= getGovSetting('investor_pool_max_pct', 40)) ||
+        (isOwner(uid) &&
+          isValidSelfRegisteredUser(request.resource.data, uid))
       );
-      allow create: if isPortalOwner() && isValidInvitation(request.resource.data);
-      allow update: if isPortalOwner() && isValidInvitation(request.resource.data) &&
-        areImmutableFieldsUnchanged(['created_at']);
-      allow delete: if isPortalOwner();
-    }
 
-    // applications/{appId}: Applicant/Investor can ONLY read/create their own; Owner can read/update all.
-    match /applications/{appId} {
-      allow read: if isPortalOwner() || (
-        isAuthenticated() && (
-          resource.data.applicant_uid == request.auth.uid ||
-          (request.auth.token.email != null && resource.data.email == request.auth.token.email)
-        )
+      allow update: if isValidUser(request.resource.data, uid) && (
+        (isPortalOwner() &&
+          areImmutableFieldsUnchanged(['uid', 'email', 'created_at']) &&
+          // Owner role protection, self-lockout prevention & one-way atomic initial share lock
+          (resource.data.get('role', '') == 'owner'
+            ? (
+                request.resource.data.role == 'owner' &&
+                !(request.resource.data.get('account_status', 'active') in ['suspended', 'removed']) &&
+                (
+                  areImmutableFieldsUnchanged(['share_percentage']) ||
+                  (
+                    !isOwnerShareLocked() &&
+                    existsAfter(govSettingsPath()) &&
+                    getAfter(govSettingsPath()).data.get('owner_share_initial_locked', false) == true
+                  )
+                )
+              )
+            : (
+                request.resource.data.role != 'owner' &&
+                request.resource.data.get('share_percentage', 0) <= getGovSetting('investor_pool_max_pct', 40)
+              )
+          ) &&
+          // Disallow nulling or reducing positive equity/investment balances on investor/board/suspended accounts
+          (
+            !(resource.data.get('role', '') in ['investor', 'board_member', 'suspended']) ||
+            (isFieldNonReduced('share_percentage') && isFieldNonReduced('verified_investment_inr'))
+          ) &&
+          // Expelling an invested/suspended shareholder requires unused passed removal vote AND preserves equity
+          (
+            !(
+              resource.data.get('role', '') in ['investor', 'board_member', 'suspended'] &&
+              (
+                (resource.data.get('share_percentage', 0) is number && resource.data.get('share_percentage', 0) > 0) ||
+                (resource.data.get('verified_investment_inr', 0) is number && resource.data.get('verified_investment_inr', 0) > 0)
+              ) &&
+              (
+                request.resource.data.role in ['removed', 'applicant'] ||
+                request.resource.data.get('account_status', '') == 'removed'
+              )
+            ) ||
+            (
+              'removal_vote_id' in request.resource.data &&
+              hasPassedRemovalVote(request.resource.data.removal_vote_id, uid, 'investor') &&
+              areImmutableFieldsUnchanged(['share_percentage', 'verified_investment_inr'])
+            )
+          )) ||
+
+        // Self-update of non-privileged profile fields only
+        (isOwner(uid) &&
+          isAccountActive() &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['display_name', 'full_name', 'mobile', 'address', 'occupation', 'organisation', 'updated_at']))
       );
-      allow create: if isAuthenticated() &&
-        isValidApplication(request.resource.data) &&
-        (
-          request.resource.data.applicant_uid == request.auth.uid ||
-          (request.auth.token.email != null && request.resource.data.email == request.auth.token.email)
-        ) &&
-        request.resource.data.status == 'pending';
-      allow update: if isPortalOwner() &&
-        isValidApplication(request.resource.data) &&
-        areImmutableFieldsUnchanged(['applicant_uid', 'created_at']);
+
       allow delete: if false;
     }
 
-    // investments/{invId}: Investor can ONLY read their own; Owner can read/write all.
+    // shareholders_public/{uid}: Non-PII directory; preserves owner lock and positive equity.
+    match /shareholders_public/{uid} {
+      allow read: if isActiveShareholder();
+
+      allow create: if isValidPublicShareholder(request.resource.data, uid) && (
+        (isPortalOwner() &&
+          (
+            (request.resource.data.role in ['board_member', 'investor', 'applicant', 'suspended'] &&
+              request.resource.data.share_percentage <= getGovSetting('investor_pool_max_pct', 40)) ||
+            (isOwner(uid) && request.resource.data.role == 'owner')
+          )) ||
+        (isOwner(uid) &&
+          isActiveShareholder() &&
+          hasUserDoc() &&
+          request.resource.data.role == getUserData().get('role', '') &&
+          request.resource.data.share_percentage == getUserData().get('share_percentage', 0) &&
+          request.resource.data.account_status == getUserData().get('account_status', 'active') &&
+          request.resource.data.eligible_owner_candidate == getUserData().get('eligible_owner_candidate', false))
+      );
+
+      allow update: if isValidPublicShareholder(request.resource.data, uid) && (
+        (isPortalOwner() &&
+          areImmutableFieldsUnchanged(['uid']) &&
+          (resource.data.role == 'owner'
+            ? (
+                request.resource.data.role == 'owner' &&
+                !(request.resource.data.account_status in ['suspended', 'removed']) &&
+                (
+                  areImmutableFieldsUnchanged(['share_percentage']) ||
+                  (
+                    !isOwnerShareLocked() &&
+                    existsAfter(govSettingsPath()) &&
+                    getAfter(govSettingsPath()).data.get('owner_share_initial_locked', false) == true
+                  )
+                )
+              )
+            : (
+                request.resource.data.role != 'owner' &&
+                request.resource.data.share_percentage <= getGovSetting('investor_pool_max_pct', 40)
+              )
+          ) &&
+          (
+            !(resource.data.role in ['investor', 'board_member', 'suspended']) ||
+            isFieldNonReduced('share_percentage')
+          ) &&
+          (
+            !(
+              resource.data.role in ['investor', 'board_member', 'suspended'] &&
+              (
+                resource.data.share_percentage > 0 ||
+                (
+                  exists(userDocPath(uid)) &&
+                  get(userDocPath(uid)).data.get('verified_investment_inr', 0) is number &&
+                  get(userDocPath(uid)).data.get('verified_investment_inr', 0) > 0
+                )
+              ) &&
+              (
+                request.resource.data.role in ['removed', 'applicant'] ||
+                request.resource.data.account_status == 'removed'
+              )
+            ) ||
+            (
+              'governance_event_id' in request.resource.data &&
+              hasPassedRemovalVote(request.resource.data.governance_event_id, uid, 'investor') &&
+              areImmutableFieldsUnchanged(['share_percentage'])
+            )
+          )) ||
+        (isOwner(uid) &&
+          isAccountActive() &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['display_name', 'updated_at']))
+      );
+
+      allow delete: if false;
+    }
+
+    // invitations/{inviteId}: Active non-expired exact-ID lookup only; atomic single-use redemption.
+    match /invitations/{inviteId} {
+      allow get: if isPortalOwner() || (
+        resource.data.status == 'Invitation Sent' &&
+        (!('expires_at' in resource.data) || resource.data.expires_at == null || resource.data.expires_at > request.time)
+      );
+      allow list: if isPortalOwner();
+
+      allow create: if isPortalOwner() &&
+        isValidInvitation(request.resource.data) &&
+        request.resource.data.invited_by == request.auth.uid &&
+        request.resource.data.status == 'Invitation Sent';
+
+      allow update: if isValidInvitation(request.resource.data) &&
+        areImmutableFieldsUnchanged(['email', 'invited_by', 'created_at']) &&
+        (
+          isPortalOwner() ||
+          (
+            isEmailVerified() &&
+            request.auth.token.email.lower() == resource.data.email.lower() &&
+            resource.data.status == 'Invitation Sent' &&
+            request.resource.data.status == 'Application Submitted' &&
+            request.resource.data.applicant_uid == request.auth.uid &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'applicant_uid', 'application_id', 'submitted_at']) &&
+            (!('expires_at' in resource.data) || resource.data.expires_at == null || resource.data.expires_at > request.time) &&
+            'application_id' in request.resource.data &&
+            isValidDocId(request.resource.data.application_id) &&
+            !exists(/databases/$(database)/documents/applications/$(request.resource.data.application_id)) &&
+            existsAfter(/databases/$(database)/documents/applications/$(request.resource.data.application_id)) &&
+            getAfter(/databases/$(database)/documents/applications/$(request.resource.data.application_id)).data.get('applicant_uid', '') == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/applications/$(request.resource.data.application_id)).data.get('invite_token', '') == inviteId
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // invitations_private/{inviteId}: Owner-only private notes tied to an existing invitation doc.
+    match /invitations_private/{inviteId} {
+      allow read: if isPortalOwner();
+
+      allow create: if isPortalOwner() &&
+        isValidInvitationPrivate(request.resource.data, inviteId) &&
+        request.resource.data.created_by == request.auth.uid &&
+        exists(/databases/$(database)/documents/invitations/$(inviteId));
+
+      allow update: if isPortalOwner() &&
+        isValidInvitationPrivate(request.resource.data, inviteId) &&
+        areImmutableFieldsUnchanged(['invite_id', 'created_by', 'created_at']) &&
+        'updated_by' in request.resource.data &&
+        request.resource.data.updated_by == request.auth.uid;
+
+      allow delete: if false;
+    }
+
+    // applications/{appId}: Strict applicant_uid isolation, email verification, atomic invite redemption, locked terminal status.
+    match /applications/{appId} {
+      allow read: if isPortalOwner() || (isAuthenticated() && resource.data.applicant_uid == request.auth.uid);
+
+      allow create: if isEmailVerified() &&
+        isValidApplication(request.resource.data) &&
+        request.resource.data.applicant_uid == request.auth.uid &&
+        request.resource.data.status == 'Application Submitted' &&
+        request.resource.data.terms_accepted == true &&
+        request.resource.data.proposed_amount_inr > 0 &&
+        request.resource.data.category in ['Equity', 'Loan', 'Donation'] &&
+        request.auth.token.email.lower() == request.resource.data.email.lower() &&
+        'invite_token' in request.resource.data &&
+        isValidDocId(request.resource.data.invite_token) &&
+        exists(/databases/$(database)/documents/invitations/$(request.resource.data.invite_token)) &&
+        get(/databases/$(database)/documents/invitations/$(request.resource.data.invite_token)).data.get('status', '') == 'Invitation Sent' &&
+        get(/databases/$(database)/documents/invitations/$(request.resource.data.invite_token)).data.get('email', '').lower() == request.resource.data.email.lower() &&
+        (
+          !(get(/databases/$(database)/documents/invitations/$(request.resource.data.invite_token)).data.get('expires_at', null) is timestamp) ||
+          get(/databases/$(database)/documents/invitations/$(request.resource.data.invite_token)).data.expires_at > request.time
+        ) &&
+        getAfter(/databases/$(database)/documents/invitations/$(request.resource.data.invite_token)).data.get('status', '') == 'Application Submitted' &&
+        getAfter(/databases/$(database)/documents/invitations/$(request.resource.data.invite_token)).data.get('application_id', '') == appId &&
+        getAfter(/databases/$(database)/documents/invitations/$(request.resource.data.invite_token)).data.get('applicant_uid', '') == request.auth.uid &&
+        isUnsetOrFalse(request.resource.data, 'payment_verified') &&
+        isUnsetOrZero(request.resource.data, 'assigned_equity_pct') &&
+        isUnsetOrZero(request.resource.data, 'approved_amount_inr') &&
+        isUnsetOrEmpty(request.resource.data, 'approved_category') &&
+        isUnsetOrEmpty(request.resource.data, 'payment_ref') &&
+        isUnsetOrEmpty(request.resource.data, 'payment_method') &&
+        isUnsetOrEmpty(request.resource.data, 'payment_date') &&
+        isUnsetOrEmpty(request.resource.data, 'agreement_id') &&
+        isUnsetOrEmpty(request.resource.data, 'info_request_message') &&
+        isUnsetOrEmpty(request.resource.data, 'owner_notes') &&
+        isUnsetOrEmpty(request.resource.data, 'applicant_response') &&
+        isUnsetOrEmpty(request.resource.data, 'verified_by') &&
+        isUnsetOrNull(request.resource.data, 'verified_at') &&
+        isUnsetOrNull(request.resource.data, 'activated_at');
+
+      allow update: if isValidApplication(request.resource.data) &&
+        resource.data.status != 'Account Activated' &&
+        (
+          (isPortalOwner() &&
+            areImmutableFieldsUnchanged(['applicant_uid', 'email', 'created_at', 'invite_token']) &&
+            (
+              !('verified_at' in request.resource.data.diff(resource.data).affectedKeys()) ||
+              (request.resource.data.verified_at == request.time &&
+                request.resource.data.get('verified_by', '') == request.auth.uid)
+            ) &&
+            (
+              !('activated_at' in request.resource.data.diff(resource.data).affectedKeys()) ||
+              request.resource.data.activated_at == request.time
+            ) &&
+            (
+              request.resource.data.status != 'Account Activated' ||
+              (
+                request.resource.data.get('payment_verified', false) == true &&
+                'payment_ref' in request.resource.data &&
+                request.resource.data.payment_ref is string &&
+                request.resource.data.payment_ref.size() >= 3 &&
+                'approved_amount_inr' in request.resource.data &&
+                request.resource.data.approved_amount_inr is number &&
+                request.resource.data.approved_amount_inr > 0
+              )
+            )) ||
+          (isAccountActive() &&
+            resource.data.applicant_uid == request.auth.uid &&
+            resource.data.status == 'Additional Information Required' &&
+            request.resource.data.status == 'Application Submitted' &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['applicant_response', 'additional_info', 'document_url', 'document_name', 'status', 'updated_at']))
+        );
+
+      allow delete: if false;
+    }
+
+    // investments/{invId}: Permanent ledger; investor must exist; no in-place Reversed/Repaid mutation.
     match /investments/{invId} {
       allow read: if isPortalOwner() || (isAuthenticated() && resource.data.investor_uid == request.auth.uid);
-      allow create: if isPortalOwner() && isValidInvestment(request.resource.data);
-      allow update: if isPortalOwner() && isValidInvestment(request.resource.data) &&
-        areImmutableFieldsUnchanged(['investor_uid', 'created_at']);
-      allow delete: if isPortalOwner();
-    }
 
-    // agreements/{agrId}: Investor can read their own and update signature fields; Owner can read/write all.
-    match /agreements/{agrId} {
-      allow read: if isPortalOwner() || (isAuthenticated() && resource.data.investor_uid == request.auth.uid);
-      allow create: if isPortalOwner() && isValidAgreement(request.resource.data);
-      allow update: if isValidAgreement(request.resource.data) && (
-        (isPortalOwner() && areImmutableFieldsUnchanged(['investor_uid', 'created_at'])) ||
+      allow create: if isPortalOwner() &&
+        isValidInvestment(request.resource.data) &&
+        request.resource.data.verified_by == request.auth.uid &&
+        isValidDocId(request.resource.data.investor_uid) &&
+        exists(userDocPath(request.resource.data.investor_uid));
+
+      allow update: if isPortalOwner() &&
+        isValidInvestment(request.resource.data) &&
+        areImmutableFieldsUnchanged([
+          'investor_uid', 'created_at', 'entry_type', 'amount_inr',
+          'category', 'equity_pct', 'payment_ref', 'payment_method',
+          'payment_date', 'verified_by', 'application_id', 'parent_entry_id'
+        ]) &&
         (
-          isAuthenticated() &&
-          resource.data.investor_uid == request.auth.uid &&
-          request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['fast_sign_status', 'signed_file_url', 'verification_evidence', 'signed_at'])
-        )
-      );
-      allow delete: if isPortalOwner();
+          isUnsetOrEmpty(resource.data, 'reason') ||
+          areImmutableFieldsUnchanged(['reason'])
+        ) &&
+        (request.resource.data.status != 'Reversed' || resource.data.status == 'Reversed') &&
+        (request.resource.data.status != 'Repaid' || resource.data.status == 'Repaid');
+
+      allow delete: if false;
     }
 
-    // notices/{noticeId}: Owner can read/write; active investors/board_members can read if target_uids is empty or includes uid.
-    match /notices/{noticeId} {
-      allow read: if isPortalOwner() || (
-        isActiveShareholder() && (
-          resource.data.target_uids.size() == 0 ||
-          request.auth.uid in resource.data.target_uids
-        )
-      );
-      allow create: if isPortalOwner() && isValidNotice(request.resource.data);
-      allow update: if isPortalOwner() && isValidNotice(request.resource.data) &&
-        areImmutableFieldsUnchanged(['created_at']);
-      allow delete: if isPortalOwner();
-    }
+    // share_allocations/{allocId}: Append-only share history.
+    match /share_allocations/{allocId} {
+      allow read: if isPortalOwner() || (isAuthenticated() && resource.data.target_uid == request.auth.uid);
 
-    // messages/{msgId}: Only investor_uid == request.auth.uid or Owner can read/create.
-    match /messages/{msgId} {
-      allow read: if isPortalOwner() || (isAuthenticated() && resource.data.investor_uid == request.auth.uid);
-      allow create: if isAuthenticated() &&
-        isValidMessage(request.resource.data) &&
-        (isPortalOwner() || (
-          request.resource.data.investor_uid == request.auth.uid &&
-          request.resource.data.sender_uid == request.auth.uid
-        ));
+      allow create: if isValidShareAllocation(request.resource.data) &&
+        request.resource.data.actor_uid == request.auth.uid &&
+        exists(userDocPath(request.resource.data.target_uid)) &&
+        (
+          (isPortalOwner() &&
+            (request.resource.data.change_type != 'initial_owner_adjustment' ||
+              (!isOwnerShareLocked() &&
+               existsAfter(govSettingsPath()) &&
+               getAfter(govSettingsPath()).data.get('owner_share_initial_locked', false) == true))) ||
+          (
+            isActiveShareholder() &&
+            request.resource.data.change_type == 'governance_role_change' &&
+            request.resource.data.previous_share_pct == request.resource.data.new_share_pct &&
+            request.resource.data.delta_pct == 0 &&
+            request.resource.data.previous_share_pct == (
+              get(userDocPath(request.resource.data.target_uid)).data.get('share_percentage', 0) is number
+                ? get(userDocPath(request.resource.data.target_uid)).data.get('share_percentage', 0)
+                : 0
+            ) &&
+            'governance_event_id' in request.resource.data &&
+            isValidDocId(request.resource.data.governance_event_id) &&
+            (
+              hasPassedRemovalVote(request.resource.data.governance_event_id, request.resource.data.target_uid, 'owner') ||
+              hasPassedRemovalVote(request.resource.data.governance_event_id, request.resource.data.target_uid, 'investor') ||
+              hasPassedElection(request.resource.data.governance_event_id, request.resource.data.target_uid)
+            )
+          )
+        );
+
       allow update, delete: if false;
     }
 
-    // proposals/{propId} and proposals/{propId}/votes/{uid}
-    match /proposals/{propId} {
-      allow read: if isActiveShareholder();
-      allow create: if isPortalOwner() && isValidProposal(request.resource.data);
-      allow update: if isPortalOwner() && isValidProposal(request.resource.data) &&
-        areImmutableFieldsUnchanged(['created_at']);
-      allow delete: if isPortalOwner();
-
-      match /votes/{uid} {
-        allow read: if isActiveShareholder();
-        allow create: if isActiveShareholder() &&
-          isOwner(uid) &&
-          isValidProposalVote(request.resource.data, uid);
-        allow update, delete: if false;
-      }
-    }
-
-    // governance_elections/{elecId} and governance_elections/{elecId}/votes/{uid}
-    match /governance_elections/{elecId} {
-      allow read: if isActiveShareholder();
-      allow create: if isPortalOwner() && isValidElection(request.resource.data);
-      allow update: if isPortalOwner() && isValidElection(request.resource.data) &&
-        areImmutableFieldsUnchanged(['created_at']);
-      allow delete: if isPortalOwner();
-
-      match /votes/{uid} {
-        allow read: if isActiveShareholder();
-        allow create: if isActiveShareholder() &&
-          isOwner(uid) &&
-          isValidElectionVote(request.resource.data, uid);
-        allow update, delete: if false;
-      }
-    }
-
-    // withdrawals/{wdId}: Investor can read/create their own; Owner can read/update all.
-    match /withdrawals/{wdId} {
+    // agreements/{agrId}: Starts 'pending' only; Owner cannot mark 'signed'; locked once signed.
+    match /agreements/{agrId} {
       allow read: if isPortalOwner() || (isAuthenticated() && resource.data.investor_uid == request.auth.uid);
-      allow create: if isAuthenticated() &&
-        isValidWithdrawal(request.resource.data) &&
-        request.resource.data.investor_uid == request.auth.uid &&
-        request.resource.data.status == 'pending';
-      allow update: if isPortalOwner() &&
-        isValidWithdrawal(request.resource.data) &&
-        areImmutableFieldsUnchanged(['investor_uid', 'created_at']);
+
+      allow create: if isPortalOwner() &&
+        isValidAgreement(request.resource.data) &&
+        request.resource.data.uploaded_by == request.auth.uid &&
+        request.resource.data.fast_sign_status == 'pending' &&
+        isUnsetOrNull(request.resource.data, 'signed_at') &&
+        isUnsetOrEmpty(request.resource.data, 'verification_evidence') &&
+        isUnsetOrEmpty(request.resource.data, 'signed_file_url');
+
+      allow update: if isValidAgreement(request.resource.data) && (
+        (isPortalOwner() &&
+          areImmutableFieldsUnchanged(['investor_uid', 'created_at', 'uploaded_by']) &&
+          (
+            resource.data.fast_sign_status == 'signed'
+              ? areImmutableFieldsUnchanged([
+                  'fast_sign_status', 'title', 'category', 'file_url', 'file_name',
+                  'document_text', 'signed_file_url', 'verification_evidence', 'signed_at'
+                ])
+              : request.resource.data.fast_sign_status != 'signed'
+          )) ||
+        (isAccountActive() &&
+          resource.data.investor_uid == request.auth.uid &&
+          (
+            // Reject branch
+            (
+              resource.data.fast_sign_status in ['pending', 'sent'] &&
+              request.resource.data.fast_sign_status == 'rejected' &&
+              request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['fast_sign_status', 'rejection_reason', 'updated_at']) &&
+              'rejection_reason' in request.resource.data &&
+              validStringLength(request.resource.data.rejection_reason, 5, 1000)
+            ) ||
+            // Sign branch
+            (
+              resource.data.fast_sign_status == 'sent' &&
+              request.resource.data.fast_sign_status == 'signed' &&
+              request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['fast_sign_status', 'signed_file_url', 'verification_evidence', 'signed_at', 'updated_at']) &&
+              'signed_at' in request.resource.data &&
+              request.resource.data.signed_at == request.time &&
+              'verification_evidence' in request.resource.data &&
+              request.resource.data.verification_evidence != null &&
+              (
+                (request.resource.data.verification_evidence is string && request.resource.data.verification_evidence.size() > 0) ||
+                (request.resource.data.verification_evidence is map && request.resource.data.verification_evidence.size() > 0)
+              )
+            )
+          ))
+      );
+
       allow delete: if false;
     }
 
-    // audit_logs/{logId}: Append-only. Owner can read all; users can read logs where actor_uid or target_uid matches.
+    // notices/{noticeId}: Broadcast ('all' + []) or targeted ('selected' + non-empty target_uids).
+    match /notices/{noticeId} {
+      allow read: if isPortalOwner() || (
+        isActiveShareholder() && (
+          resource.data.target_scope == 'all' ||
+          request.auth.uid in resource.data.target_uids
+        )
+      );
+
+      allow create: if isPortalOwner() &&
+        isValidNotice(request.resource.data) &&
+        request.resource.data.created_by == request.auth.uid;
+
+      allow update: if isPortalOwner() &&
+        isValidNotice(request.resource.data) &&
+        areImmutableFieldsUnchanged(['created_by', 'created_at']);
+
+      allow delete: if false;
+    }
+
+    // messages/{msgId}: Private 1-to-1 thread; active user doc and matching sender_role.
+    match /messages/{msgId} {
+      allow read: if isPortalOwner() || (isAuthenticated() && resource.data.investor_uid == request.auth.uid);
+
+      allow create: if isAccountActive() &&
+        isValidMessage(request.resource.data) &&
+        request.resource.data.sender_uid == request.auth.uid &&
+        request.resource.data.sender_role == getUserRole() &&
+        (
+          (isPortalOwner() && request.resource.data.read_by_investor == false) ||
+          (request.resource.data.investor_uid == request.auth.uid && request.resource.data.read_by_owner == false)
+        );
+
+      allow update: if isAccountActive() && isValidMessage(request.resource.data) && (
+        (isPortalOwner() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read_by_owner'])) ||
+        (resource.data.investor_uid == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read_by_investor']))
+      );
+
+      allow delete: if false;
+    }
+
+    // proposals/{propId}: Tallies & terminal outcomes are Admin SDK / Cloud Functions only.
+    match /proposals/{propId} {
+      allow read: if isActiveShareholder();
+
+      allow create: if isActiveShareholder() &&
+        canUserCreateProposals() &&
+        canUserVote() &&
+        isValidProposal(request.resource.data) &&
+        request.resource.data.created_by == request.auth.uid &&
+        request.resource.data.support_threshold_pct >= getGovSetting('proposal_support_min_pct', 30) &&
+        request.resource.data.majority_threshold_pct >= getGovSetting('majority_threshold_pct', 50) &&
+        request.resource.data.status in ['gathering_support', 'open'] &&
+        (request.resource.data.status != 'open' ||
+          getUserSharePct() >= request.resource.data.support_threshold_pct) &&
+        (request.resource.data.supporter_uids.size() == 0
+          ? request.resource.data.supporting_share_pct == 0
+          : (request.resource.data.supporter_uids.size() == 1 &&
+             request.auth.uid in request.resource.data.supporter_uids &&
+             request.resource.data.supporting_share_pct <= getUserSharePct() + 0.01)) &&
+        (isUnsetOrNull(request.resource.data, 'creator_share_pct') ||
+          request.resource.data.creator_share_pct <= getUserSharePct() + 0.01) &&
+        request.resource.data.yes_share_pct == 0 &&
+        request.resource.data.no_share_pct == 0 &&
+        request.resource.data.abstain_share_pct == 0 &&
+        request.resource.data.total_voted_share_pct == 0 &&
+        isUnsetOrEmpty(request.resource.data, 'result_summary') &&
+        isUnsetOrNull(request.resource.data, 'declared_at');
+
+      allow update: if isActiveShareholder() &&
+        isValidProposal(request.resource.data) &&
+        areImmutableFieldsUnchanged([
+          'title', 'description', 'category', 'created_by', 'creator_name',
+          'creator_share_pct', 'support_threshold_pct', 'majority_threshold_pct',
+          'starts_at', 'ends_at', 'yes_share_pct', 'no_share_pct',
+          'abstain_share_pct', 'total_voted_share_pct',
+          'result_summary', 'declared_at', 'created_at'
+        ]) &&
+        (
+          // Append-only invites restricted to creator or Portal Owner
+          (resource.data.status in ['gathering_support', 'open'] &&
+            (isPortalOwner() || resource.data.created_by == request.auth.uid) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invited_uids', 'updated_at']) &&
+            request.resource.data.get('invited_uids', []).hasAll(resource.data.get('invited_uids', []))) ||
+          // Atomic self co-sponsorship during gathering_support (can open when threshold met)
+          (resource.data.status == 'gathering_support' &&
+            canUserVote() &&
+            request.resource.data.status in ['gathering_support', 'open'] &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'supporting_share_pct', 'supporter_uids', 'accepted_uids', 'status', 'updated_at'
+            ]) &&
+            (request.resource.data.status != 'open' ||
+              request.resource.data.supporting_share_pct >= resource.data.support_threshold_pct) &&
+            isValidSelfSupportUpdate(/databases/$(database)/documents/proposals/$(propId)/supports/$(request.auth.uid)))
+        );
+
+      allow delete: if false;
+
+      match /supports/{uid} {
+        allow read: if isActiveShareholder();
+        allow create: if isActiveShareholder() &&
+          canUserVote() &&
+          isOwner(uid) &&
+          isValidSupportDoc(request.resource.data, uid) &&
+          existsAfter(/databases/$(database)/documents/proposals/$(propId)) &&
+          getAfter(/databases/$(database)/documents/proposals/$(propId)).data.status in ['gathering_support', 'open'];
+        allow update, delete: if false;
+      }
+
+      match /votes/{uid} {
+        allow read: if isActiveShareholder();
+        allow create: if isActiveShareholder() &&
+          canUserVote() &&
+          isOwner(uid) &&
+          isValidBallot(request.resource.data, uid) &&
+          existsAfter(/databases/$(database)/documents/proposals/$(propId)) &&
+          getAfter(/databases/$(database)/documents/proposals/$(propId)).data.status == 'open' &&
+          request.time >= getAfter(/databases/$(database)/documents/proposals/$(propId)).data.starts_at &&
+          request.time < getAfter(/databases/$(database)/documents/proposals/$(propId)).data.ends_at;
+        allow update, delete: if false;
+      }
+    }
+
+    // removal_votes/{voteId}: Allegation & proof immutable; outcomes & role_applied are Admin SDK only.
+    match /removal_votes/{voteId} {
+      allow read: if isActiveShareholder();
+
+      allow create: if isActiveShareholder() &&
+        canUserCreateProposals() &&
+        canUserVote() &&
+        isValidRemovalVote(request.resource.data) &&
+        request.resource.data.created_by == request.auth.uid &&
+        request.resource.data.support_threshold_pct >= getGovSetting('removal_support_min_pct', 30) &&
+        request.resource.data.majority_threshold_pct >= getGovSetting('majority_threshold_pct', 50) &&
+        exists(userDocPath(request.resource.data.target_uid)) &&
+        (
+          (request.resource.data.target_type == 'owner' &&
+            get(userDocPath(request.resource.data.target_uid)).data.get('role', '') == 'owner') ||
+          (request.resource.data.target_type == 'investor' &&
+            get(userDocPath(request.resource.data.target_uid)).data.get('role', '') in ['investor', 'board_member'])
+        ) &&
+        'target_share_pct' in request.resource.data &&
+        request.resource.data.target_share_pct is number &&
+        request.resource.data.target_share_pct == (
+          get(userDocPath(request.resource.data.target_uid)).data.get('share_percentage', 0) is number
+            ? get(userDocPath(request.resource.data.target_uid)).data.get('share_percentage', 0)
+            : 0
+        ) &&
+        request.resource.data.status in ['gathering_support', 'open'] &&
+        (request.resource.data.status != 'open' ||
+          getUserSharePct() >= request.resource.data.support_threshold_pct) &&
+        (request.resource.data.supporter_uids.size() == 0
+          ? request.resource.data.supporting_share_pct == 0
+          : (request.resource.data.supporter_uids.size() == 1 &&
+             request.auth.uid in request.resource.data.supporter_uids &&
+             request.resource.data.supporting_share_pct <= getUserSharePct() + 0.01)) &&
+        request.resource.data.yes_share_pct == 0 &&
+        request.resource.data.no_share_pct == 0 &&
+        request.resource.data.abstain_share_pct == 0 &&
+        request.resource.data.total_voted_share_pct == 0 &&
+        isUnsetOrFalse(request.resource.data, 'role_applied') &&
+        isUnsetOrEmpty(request.resource.data, 'result_summary') &&
+        isUnsetOrNull(request.resource.data, 'declared_at');
+
+      allow update: if isActiveShareholder() &&
+        isValidRemovalVote(request.resource.data) &&
+        areImmutableFieldsUnchanged([
+          'target_type', 'target_uid', 'target_name', 'target_share_pct',
+          'allegation_category', 'allegation_text', 'proof_description',
+          'proof_url', 'proof_file_name', 'created_by', 'creator_name',
+          'support_threshold_pct', 'majority_threshold_pct',
+          'starts_at', 'ends_at', 'yes_share_pct', 'no_share_pct',
+          'abstain_share_pct', 'total_voted_share_pct',
+          'result_summary', 'declared_at', 'role_applied', 'created_at'
+        ]) &&
+        (
+          (resource.data.status in ['gathering_support', 'open'] &&
+            (isPortalOwner() || resource.data.created_by == request.auth.uid) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invited_uids', 'updated_at']) &&
+            request.resource.data.get('invited_uids', []).hasAll(resource.data.get('invited_uids', []))) ||
+          (resource.data.status == 'gathering_support' &&
+            canUserVote() &&
+            request.resource.data.status in ['gathering_support', 'open'] &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'supporting_share_pct', 'supporter_uids', 'accepted_uids', 'status', 'updated_at'
+            ]) &&
+            (request.resource.data.status != 'open' ||
+              request.resource.data.supporting_share_pct >= resource.data.support_threshold_pct) &&
+            isValidSelfSupportUpdate(/databases/$(database)/documents/removal_votes/$(voteId)/supports/$(request.auth.uid)))
+        );
+
+      allow delete: if false;
+
+      match /supports/{uid} {
+        allow read: if isActiveShareholder();
+        allow create: if isActiveShareholder() &&
+          canUserVote() &&
+          isOwner(uid) &&
+          isValidSupportDoc(request.resource.data, uid) &&
+          existsAfter(/databases/$(database)/documents/removal_votes/$(voteId)) &&
+          getAfter(/databases/$(database)/documents/removal_votes/$(voteId)).data.status in ['gathering_support', 'open'];
+        allow update, delete: if false;
+      }
+
+      match /votes/{uid} {
+        allow read: if isActiveShareholder();
+        allow create: if isActiveShareholder() &&
+          canUserVote() &&
+          isOwner(uid) &&
+          isValidBallot(request.resource.data, uid) &&
+          existsAfter(/databases/$(database)/documents/removal_votes/$(voteId)) &&
+          getAfter(/databases/$(database)/documents/removal_votes/$(voteId)).data.status == 'open' &&
+          request.time >= getAfter(/databases/$(database)/documents/removal_votes/$(voteId)).data.starts_at &&
+          request.time < getAfter(/databases/$(database)/documents/removal_votes/$(voteId)).data.ends_at;
+        allow update, delete: if false;
+      }
+    }
+
+    // governance_elections/{elecId}: Starts 'nominations' only; outcomes & role_applied are Admin SDK only.
+    match /governance_elections/{elecId} {
+      allow read: if isActiveShareholder();
+
+      allow create: if isActiveShareholder() &&
+        canUserCreateProposals() &&
+        canUserVote() &&
+        isValidElection(request.resource.data) &&
+        request.resource.data.created_by == request.auth.uid &&
+        request.resource.data.min_candidate_share_pct >= 25 &&
+        request.resource.data.min_candidate_share_pct >= getGovSetting('owner_candidate_min_share_pct', 25) &&
+        request.resource.data.majority_threshold_pct >= getGovSetting('majority_threshold_pct', 50) &&
+        request.resource.data.status == 'nominations' &&
+        request.resource.data.total_voted_share_pct == 0 &&
+        isUnsetOrFalse(request.resource.data, 'role_applied') &&
+        isUnsetOrNull(request.resource.data, 'winner_uid') &&
+        isUnsetOrEmpty(request.resource.data, 'winner_name') &&
+        isUnsetOrZero(request.resource.data, 'winner_share_pct') &&
+        isUnsetOrEmpty(request.resource.data, 'result_summary') &&
+        isUnsetOrNull(request.resource.data, 'declared_at');
+
+      allow update: if isActiveShareholder() &&
+        isValidElection(request.resource.data) &&
+        resource.data.status == 'nominations' &&
+        (
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['candidates', 'updated_at']) &&
+            request.resource.data.candidates.size() == resource.data.candidates.size() + 1 &&
+            request.resource.data.candidates.hasAll(resource.data.candidates)) ||
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updated_at']) &&
+            request.resource.data.status == 'open' &&
+            resource.data.candidates.size() >= 1 &&
+            (isPortalOwner() || resource.data.created_by == request.auth.uid))
+        );
+
+      allow delete: if false;
+
+      match /votes/{uid} {
+        allow read: if isActiveShareholder();
+        allow create: if isActiveShareholder() &&
+          canUserVote() &&
+          isOwner(uid) &&
+          isValidElectionVote(request.resource.data, uid) &&
+          exists(userDocPath(request.resource.data.candidate_uid)) &&
+          get(userDocPath(request.resource.data.candidate_uid)).data.get('role', '') in ['owner', 'board_member', 'investor'] &&
+          get(userDocPath(request.resource.data.candidate_uid)).data.get('account_status', 'active') != 'suspended' &&
+          get(userDocPath(request.resource.data.candidate_uid)).data.get('account_status', 'active') != 'removed' &&
+          get(userDocPath(request.resource.data.candidate_uid)).data.get('share_percentage', 0) is number &&
+          get(userDocPath(request.resource.data.candidate_uid)).data.get('share_percentage', 0) >= 25 &&
+          existsAfter(/databases/$(database)/documents/governance_elections/$(elecId)) &&
+          getAfter(/databases/$(database)/documents/governance_elections/$(elecId)).data.status == 'open' &&
+          get(userDocPath(request.resource.data.candidate_uid)).data.get('share_percentage', 0) >= getAfter(/databases/$(database)/documents/governance_elections/$(elecId)).data.min_candidate_share_pct &&
+          request.time >= getAfter(/databases/$(database)/documents/governance_elections/$(elecId)).data.starts_at &&
+          request.time < getAfter(/databases/$(database)/documents/governance_elections/$(elecId)).data.ends_at;
+        allow update, delete: if false;
+      }
+    }
+
+    // withdrawals/{wdId}: Enforces freeze gates; 'repaid' is terminal; processed_at == request.time.
+    match /withdrawals/{wdId} {
+      allow read: if isPortalOwner() || (isAuthenticated() && resource.data.investor_uid == request.auth.uid);
+
+      allow create: if isActiveShareholder() &&
+        hasUserDoc() &&
+        isValidWithdrawal(request.resource.data) &&
+        request.resource.data.investor_uid == request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.amount_inr > 0 &&
+        request.resource.data.category in ['Equity', 'Loan', 'Donation'] &&
+        request.resource.data.agreement_acknowledged == true &&
+        getUserData().get('can_withdraw', true) != false &&
+        getUserData().get('frozen_withdrawals', false) != true &&
+        getGovSetting('withdrawals_frozen', false) != true &&
+        isUnsetOrEmpty(request.resource.data, 'owner_notes') &&
+        isUnsetOrEmpty(request.resource.data, 'applicant_response') &&
+        isUnsetOrEmpty(request.resource.data, 'repayment_ref') &&
+        isUnsetOrEmpty(request.resource.data, 'repayment_date') &&
+        isUnsetOrNull(request.resource.data, 'repayment_amount_inr') &&
+        isUnsetOrEmpty(request.resource.data, 'repayment_note') &&
+        isUnsetOrEmpty(request.resource.data, 'processed_by') &&
+        isUnsetOrNull(request.resource.data, 'processed_at');
+
+      allow update: if isValidWithdrawal(request.resource.data) &&
+        resource.data.status != 'repaid' &&
+        (
+          (isPortalOwner() &&
+            areImmutableFieldsUnchanged([
+              'investor_uid', 'created_at', 'agreement_acknowledged',
+              'amount_inr', 'category', 'reason', 'bank_or_upi_details'
+            ]) &&
+            (
+              !('processed_at' in request.resource.data.diff(resource.data).affectedKeys()) ||
+              (request.resource.data.processed_at == request.time &&
+                request.resource.data.get('processed_by', '') == request.auth.uid)
+            ) &&
+            (
+              request.resource.data.status != 'repaid' ||
+              (
+                'repayment_ref' in request.resource.data &&
+                validStringLength(request.resource.data.repayment_ref, 3, 128) &&
+                'repayment_date' in request.resource.data &&
+                request.resource.data.repayment_date != null &&
+                (request.resource.data.repayment_date is timestamp || validStringLength(request.resource.data.repayment_date, 1, 40)) &&
+                'repayment_amount_inr' in request.resource.data &&
+                request.resource.data.repayment_amount_inr is number &&
+                request.resource.data.repayment_amount_inr > 0
+              )
+            )) ||
+          (isAccountActive() &&
+            resource.data.investor_uid == request.auth.uid &&
+            resource.data.status == 'info_required' &&
+            request.resource.data.status == 'pending' &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['applicant_response', 'status', 'updated_at']))
+        );
+
+      allow delete: if false;
+    }
+
+    // audit_logs/{logId}: Append-only; email-verified; created_at == request.time; target_uid restricted for non-owners.
     match /audit_logs/{logId} {
       allow read: if isPortalOwner() || (
         isAuthenticated() && (
           resource.data.actor_uid == request.auth.uid ||
-          resource.data.target_uid == request.auth.uid
+          resource.data.get('target_uid', '') == request.auth.uid
         )
       );
-      allow create: if isAuthenticated() && isValidAuditLog(request.resource.data);
+
+      allow create: if isEmailVerified() &&
+        isAccountActive() &&
+        isValidAuditLog(request.resource.data) &&
+        request.resource.data.actor_uid == request.auth.uid &&
+        (
+          isPortalOwner() ||
+          isUnsetOrEmpty(request.resource.data, 'target_uid') ||
+          request.resource.data.target_uid == request.auth.uid ||
+          isSafeNonOwnerAuditAction()
+        );
+
       allow update, delete: if false;
     }
 
-    // portal_settings/{docId}: Active shareholders/Owner can read; only Owner can write.
+    // portal_settings/{docId}: Only 'governance'; one-way lock also locks owner_share_locked_at/by.
     match /portal_settings/{docId} {
-      allow read: if isActiveShareholder();
-      allow write: if isPortalOwner();
+      allow read: if docId == 'governance' && isActiveShareholder();
+
+      allow create: if docId == 'governance' && isPortalOwner() && isValidPortalSettings(request.resource.data);
+
+      allow update: if docId == 'governance' &&
+        isPortalOwner() &&
+        isValidPortalSettings(request.resource.data) &&
+        areImmutableFieldsUnchanged(['created_at']) &&
+        (
+          resource.data.get('owner_share_initial_locked', false) != true ||
+          (
+            request.resource.data.get('owner_share_initial_locked', false) == true &&
+            areImmutableFieldsUnchanged([
+              'owner_default_share_pct', 'owner_share_pct',
+              'initial_owner_share_pct', 'investor_pool_max_pct',
+              'owner_share_locked_at', 'owner_share_locked_by'
+            ])
+          )
+        );
+
+      allow delete: if false;
     }
 
     // Default deny for all other paths

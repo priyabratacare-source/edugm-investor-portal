@@ -1,0 +1,1266 @@
+/* EduGM Portal – Owner Management, Verification & Governance Control Views */
+(function (root) {
+  'use strict';
+
+  const E = root.EduGM;
+
+  async function loadOwnerSnapshotData() {
+    const db = E.ctx.db;
+    const [usersSnap, shSnap, appsSnap, invSnap, agrSnap, wdSnap, invtSnap] = await Promise.all([
+      db.collection('users').get(),
+      db.collection('shareholders_public').get(),
+      db.collection('applications').get(),
+      db.collection('investments').get(),
+      db.collection('agreements').get(),
+      db.collection('withdrawals').get(),
+      db.collection('invitations').get()
+    ]);
+    return {
+      users: usersSnap.docs.map(d => ({ uid: d.id, ...d.data() })),
+      shareholdersPublic: shSnap.docs.map(d => ({ uid: d.id, ...d.data() })),
+      applications: appsSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+      investments: invSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+      agreements: agrSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+      withdrawals: wdSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+      invitations: invtSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+    };
+  }
+
+  // 1. OWNER OVERVIEW
+  async function renderOwnerOverview(body) {
+    const data = await loadOwnerSnapshotData();
+    const summary = E.computeShareholdingSummary(
+      E.ctx.profile.share_percentage, data.shareholdersPublic, data.investments, E.ctx.settings
+    );
+    const pendingApps = data.applications.filter(a => !['Rejected', 'Account Activated'].includes(a.status)).length;
+    const pendingWds = data.withdrawals.filter(w => ['pending', 'info_required'].includes(w.status)).length;
+    const unsignedAgrs = data.agreements.filter(a => ['pending', 'sent'].includes(a.fast_sign_status || 'pending')).length;
+
+    const auditSnap = await E.ctx.db.collection('audit_logs').orderBy('created_at', 'desc').limit(8).get().catch(() => ({ docs: [] }));
+    const recentLogs = auditSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+    body.innerHTML = `
+      ${E.ctx.settings?.investments_frozen ? E.renderAlert('Global freeze active: New investments are currently paused.', 'amber') : ''}
+      ${E.ctx.settings?.withdrawals_frozen ? E.renderAlert('Global freeze active: Withdrawal requests are currently paused.', 'amber') : ''}
+
+      <div class="stats-grid">
+        <div class="card"><div class="stat-label">Owner Reserve</div><div class="stat-value">${E.formatPct(summary.ownerSharePct)}</div><div class="stat-sub">${summary.activeInvestedCount === 0 && !E.ctx.settings?.owner_share_initial_locked ? 'Editable once (no active investors)' : 'Locked (active investors or edited)'}</div></div>
+        <div class="card"><div class="stat-label">Investor Pool Used</div><div class="stat-value">${E.formatPct(summary.allocatedInvestorPct)}</div><div class="stat-sub">Cap: ${summary.investorPoolMaxPct}% (${summary.remainingPoolPct.toFixed(2)}% free)</div></div>
+        <div class="card"><div class="stat-label">Total Verified Raised</div><div class="stat-value">${E.formatINR(summary.totalRaisedInr)}</div><div class="stat-sub">Equity: ${E.formatINR(summary.totals.Equity)} • Loan: ${E.formatINR(summary.totals.Loan)}</div></div>
+        <div class="card"><div class="stat-label">Pending Applications</div><div class="stat-value">${pendingApps}</div><div class="stat-sub">${data.invitations.filter(i => i.status === 'Invitation Sent').length} open invitation(s)</div></div>
+        <div class="card"><div class="stat-label">Pending Withdrawals</div><div class="stat-value">${pendingWds}</div><div class="stat-sub">Manual verification required</div></div>
+        <div class="card"><div class="stat-label">Unsigned Agreements</div><div class="stat-value">${unsignedAgrs}</div><div class="stat-sub">CodeBihin Intra Fast Sign</div></div>
+      </div>
+
+      <div class="two-col-grid mb-2">
+        <div class="card">
+          <div class="card-header"><h3>Ownership Structure</h3><button class="btn btn-soft btn-sm" onclick="EduGM.navigate('shareholding')">Manage Pool →</button></div>
+          <div class="cap-bar">
+            <div class="cap-seg-owner" style="width:${Math.min(100, summary.ownerSharePct)}%;"></div>
+            <div class="cap-seg-investor" style="width:${Math.min(100, summary.allocatedInvestorPct)}%;"></div>
+            <div class="cap-seg-free" style="width:${Math.min(100, summary.remainingPoolPct)}%;"></div>
+          </div>
+          <div class="cap-legend">
+            <span><span class="cap-dot" style="background:var(--dark-blue);"></span>Owner (${E.formatPct(summary.ownerSharePct)})</span>
+            <span><span class="cap-dot" style="background:var(--primary-blue);"></span>Allocated (${E.formatPct(summary.allocatedInvestorPct)})</span>
+            <span><span class="cap-dot" style="background:#DCE5FE;"></span>Unallocated (${E.formatPct(summary.remainingPoolPct)})</span>
+          </div>
+          <div class="mt-3">
+            <div class="flex justify-between text-xs font-semibold mb-1">
+              <span>Equity Funding Target Progress</span>
+              <span>${E.formatINR(summary.totals.Equity)} / ${E.formatINR(summary.equityFundingTargetInr)} (${summary.equityTargetProgressPct}%)</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" style="width:${summary.equityTargetProgressPct}%;"></div></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3>Quick Actions</h3></div>
+          <div class="form-grid" style="grid-template-columns:1fr 1fr;">
+            <button class="btn btn-primary" onclick="EduGM.navigate('applications')">+ Invite Investor</button>
+            <button class="btn btn-soft" onclick="EduGM.navigate('agreements')">Upload Agreement</button>
+            <button class="btn btn-secondary" onclick="EduGM.navigate('notices')">Send Notice</button>
+            <button class="btn btn-secondary" onclick="EduGM.navigate('voting')">Open Governance</button>
+            <button class="btn btn-secondary" onclick="EduGM.navigate('investments')">View Ledger</button>
+            <button class="btn btn-secondary" onclick="EduGM.navigate('security')">Security Controls</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h3>Recent Audit Activity</h3><button class="btn btn-secondary btn-sm" onclick="EduGM.navigate('audit')">Full Audit Trail →</button></div>
+        <div class="table-wrap" style="box-shadow:none; border:none;">
+          <table>
+            <thead><tr><th>Action</th><th>Actor</th><th>Category</th><th>Time</th></tr></thead>
+            <tbody>
+              ${recentLogs.map(l => `<tr><td><strong>${E.escapeHtml(l.action)}</strong></td><td class="text-xs">${E.escapeHtml(l.actor_email || l.actor_uid)}</td><td><span class="badge badge-gray">${E.escapeHtml(l.category || 'general')}</span></td><td class="text-xs text-muted">${E.formatDateTime(l.created_at)}</td></tr>`).join('')
+                || `<tr><td colspan="4" class="text-muted">No audit events recorded yet.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  // 2. INVITATIONS & APPLICATIONS PIPELINE
+  let appSubtab = 'applications';
+  async function renderOwnerApplications(body) {
+    const db = E.ctx.db;
+    const [appsSnap, invtSnap] = await Promise.all([
+      db.collection('applications').orderBy('created_at', 'desc').get(),
+      db.collection('invitations').orderBy('created_at', 'desc').get()
+    ]);
+    const apps = appsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const invites = invtSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+    body.innerHTML = `
+      <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
+        <div class="subtabs" style="margin-bottom:0;">
+          <button class="subtab-btn ${appSubtab === 'applications' ? 'active' : ''}" data-apps-tab="applications">Applications (${apps.length})</button>
+          <button class="subtab-btn ${appSubtab === 'invitations' ? 'active' : ''}" data-apps-tab="invitations">Invitations (${invites.length})</button>
+        </div>
+        <button id="btn-new-invite" class="btn btn-primary">+ Create Investor Invitation</button>
+      </div>
+      <div id="apps-panel"></div>
+    `;
+
+    body.querySelectorAll('[data-apps-tab]').forEach(btn => {
+      btn.onclick = () => { appSubtab = btn.dataset.appsTab; renderOwnerApplications(body); };
+    });
+    document.getElementById('btn-new-invite').onclick = () => openCreateInviteModal(body);
+
+    const panel = document.getElementById('apps-panel');
+    if (appSubtab === 'invitations') {
+      panel.innerHTML = `
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Email</th><th>Invitee Name</th><th>Status</th><th>Created</th><th>Invite Link / Actions</th></tr></thead>
+            <tbody>
+              ${invites.map(inv => {
+                const link = `${window.location.origin}${window.location.pathname}?invite=${inv.id}`;
+                return `
+                  <tr>
+                    <td><strong>${E.escapeHtml(inv.email)}</strong></td>
+                    <td>${E.escapeHtml(inv.invited_name || '—')}</td>
+                    <td>${E.statusBadge(inv.status)}</td>
+                    <td class="text-xs text-muted">${E.formatDateTime(inv.created_at)}</td>
+                    <td>
+                      <div class="flex flex-wrap gap-1">
+                        <button class="btn btn-soft btn-sm" data-copy-link="${E.escapeHtml(link)}">Copy Link</button>
+                        ${inv.status === 'Invitation Sent' ? `<button class="btn btn-danger btn-sm" data-revoke-inv="${inv.id}">Revoke</button>` : ''}
+                      </div>
+                    </td>
+                  </tr>`;
+              }).join('') || `<tr><td colspan="5">${E.renderEmptyState('No invitations created', 'Create an invitation to generate a unique applicant onboarding link.')}</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      `;
+      panel.querySelectorAll('[data-copy-link]').forEach(b => {
+        b.onclick = () => navigator.clipboard.writeText(b.dataset.copyLink).then(() => E.showToast('Invitation link copied!', 'success'));
+      });
+      panel.querySelectorAll('[data-revoke-inv]').forEach(b => {
+        b.onclick = () => E.confirmAction({
+          title: 'Revoke Invitation',
+          message: 'Revoke this invitation link so it can no longer be used to submit an application?',
+          confirmLabel: 'Revoke', danger: true,
+          onConfirm: async () => {
+            await db.collection('invitations').doc(b.dataset.revokeInv).update({ status: 'Revoked' });
+            await E.logAudit('INVITATION_REVOKED', 'applications', null, { invite_id: b.dataset.revokeInv });
+            await renderOwnerApplications(body);
+          }
+        });
+      });
+    } else {
+      panel.innerHTML = `
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <input id="app-search" class="form-control search-input" placeholder="Search name, email, phone…" />
+            <select id="app-status-filter" class="form-control" style="width:auto;">
+              <option value="">All Statuses</option>
+              ${E.APP_STATUSES.map(s => `<option value="${E.escapeHtml(s)}">${E.escapeHtml(s)}</option>`).join('')}
+            </select>
+            <select id="app-cat-filter" class="form-control" style="width:auto;">
+              <option value="">All Categories</option>
+              <option>Equity</option><option>Loan</option><option>Donation</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Applicant</th><th>Category</th><th>Proposed</th><th>Approved</th><th>Payment</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody id="app-tbody"></tbody>
+          </table>
+        </div>
+      `;
+      const tbody = document.getElementById('app-tbody');
+      const draw = () => {
+        const q = (document.getElementById('app-search').value || '').toLowerCase();
+        const sf = document.getElementById('app-status-filter').value;
+        const cf = document.getElementById('app-cat-filter').value;
+        const filtered = apps.filter(a => {
+          if (sf && a.status !== sf) return false;
+          if (cf && a.category !== cf) return false;
+          return `${a.full_name} ${a.email} ${a.mobile} ${a.organisation || ''}`.toLowerCase().includes(q);
+        });
+        tbody.innerHTML = filtered.map(a => `
+          <tr>
+            <td><strong>${E.escapeHtml(a.full_name)}</strong><div class="text-xs text-muted">${E.escapeHtml(a.email)} • ${E.escapeHtml(a.mobile)}</div></td>
+            <td>${E.escapeHtml(a.category)}</td>
+            <td>${E.formatINR(a.proposed_amount_inr)}</td>
+            <td>${a.approved_amount_inr ? E.formatINR(a.approved_amount_inr) : '—'}</td>
+            <td>${a.payment_verified ? '<span class="badge badge-green">Verified</span>' : '<span class="badge badge-gray">Unverified</span>'}</td>
+            <td>${E.statusBadge(a.status)}</td>
+            <td><button class="btn btn-secondary btn-sm" data-review-app="${a.id}">Review</button></td>
+          </tr>`).join('') || `<tr><td colspan="7">${E.renderEmptyState('No matching applications', 'Create an invitation or adjust your filters.')}</td></tr>`;
+        tbody.querySelectorAll('[data-review-app]').forEach(b => {
+          b.onclick = () => openApplicationReviewModal(b.dataset.reviewApp, body);
+        });
+      };
+      draw();
+      document.getElementById('app-search').oninput = draw;
+      document.getElementById('app-status-filter').onchange = draw;
+      document.getElementById('app-cat-filter').onchange = draw;
+    }
+  }
+
+  function openCreateInviteModal(body) {
+    E.openModal('Create Investor Invitation', `
+      <p class="text-sm text-muted mb-2">Generate a unique application link for a prospective investor. Receiving a link does <strong>not</strong> grant portal access.</p>
+      <form id="inv-create-form" class="flex flex-col gap-2">
+        <div class="form-group"><label>Invitee Email *</label><input id="ic-email" type="email" class="form-control" required /></div>
+        <div class="form-group"><label>Invitee Name (Optional)</label><input id="ic-name" class="form-control" /></div>
+        <div class="form-group"><label>Internal Notes (Optional)</label><textarea id="ic-notes" class="form-control" rows="2"></textarea></div>
+        <div class="flex justify-end gap-2 mt-2">
+          <button type="button" class="btn btn-secondary" onclick="EduGM.closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Generate Link</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('inv-create-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('ic-email').value.trim().toLowerCase();
+      const name = document.getElementById('ic-name').value.trim();
+      const notes = document.getElementById('ic-notes').value.trim();
+      const ref = await E.ctx.db.collection('invitations').add({
+        email, invited_name: name, role: 'investor', status: 'Invitation Sent',
+        invited_by: E.ctx.user.uid,
+        created_at: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      if (notes) {
+        await E.ctx.db.collection('invitations_private').doc(ref.id).set({
+          invite_id: ref.id, notes, created_by: E.ctx.user.uid,
+          created_at: firebase.firestore.FieldValue.serverTimestamp()
+        });
+      }
+      await E.logAudit('INVITATION_SENT', 'applications', null, { email, invite_id: ref.id });
+      const link = `${window.location.origin}${window.location.pathname}?invite=${ref.id}`;
+      appSubtab = 'invitations';
+      await renderOwnerApplications(body);
+      E.openModal('Invitation Created', `
+        <p class="text-sm text-muted mb-2">Send this unique application link to <strong>${E.escapeHtml(email)}</strong>:</p>
+        <input class="form-control mono" id="new-inv-link" readonly value="${E.escapeHtml(link)}" onclick="this.select()" />
+        <div class="flex justify-end gap-2 mt-3">
+          <button type="button" class="btn btn-primary" onclick="navigator.clipboard.writeText(document.getElementById('new-inv-link').value); EduGM.showToast('Copied!', 'success');">Copy Link</button>
+          <button type="button" class="btn btn-secondary" onclick="EduGM.closeModal()">Done</button>
+        </div>
+      `, 'narrow');
+    };
+  }
+
+  async function openApplicationReviewModal(appId, body) {
+    const db = E.ctx.db;
+    const [appDoc, shSnap] = await Promise.all([
+      db.collection('applications').doc(appId).get(),
+      db.collection('shareholders_public').get()
+    ]);
+    const a = { id: appDoc.id, ...appDoc.data() };
+    const summary = E.computeShareholdingSummary(
+      E.ctx.profile.share_percentage, shSnap.docs.map(d => ({ uid: d.id, ...d.data() })), [], E.ctx.settings
+    );
+    const suggestedEquity = a.category === 'Equity'
+      ? E.calculateImpliedEquityPct(a.approved_amount_inr || a.proposed_amount_inr, summary.equityFundingTargetInr, summary.investorPoolMaxPct)
+      : 0;
+    const docUrl = E.safeUrl(a.document_url);
+
+    E.openModal(`Application Review: ${a.full_name}`, `
+      ${E.renderStatusStepper(a.status)}
+      <div class="kv-grid mb-2">
+        <div><div class="kv-label">Email</div><div class="kv-val">${E.escapeHtml(a.email)}</div></div>
+        <div><div class="kv-label">Mobile</div><div class="kv-val">${E.escapeHtml(a.mobile)}</div></div>
+        <div><div class="kv-label">Occupation / Org</div><div class="kv-val">${E.escapeHtml(a.occupation)}${a.organisation ? ' • ' + E.escapeHtml(a.organisation) : ''}</div></div>
+        <div><div class="kv-label">Proposed</div><div class="kv-val">${E.formatINR(a.proposed_amount_inr)} (${E.escapeHtml(a.category)})</div></div>
+        <div><div class="kv-label">Address</div><div class="text-sm">${E.escapeHtml(a.address)}</div></div>
+        <div><div class="kv-label">Source of Funds</div><div class="text-sm">${E.escapeHtml(a.source_of_funds)}</div></div>
+        <div><div class="kv-label">Purpose</div><div class="text-sm">${E.escapeHtml(a.purpose)}</div></div>
+        <div><div class="kv-label">KYC Document</div><div>${docUrl ? `<a href="${E.escapeHtml(docUrl)}" target="_blank" rel="noopener" class="btn btn-soft btn-sm mt-1">View Document ↗</a>` : '<span class="text-xs text-muted">None uploaded</span>'}</div></div>
+      </div>
+      ${a.applicant_response ? `<div class="alert alert-blue mb-2 text-sm"><strong>Applicant Follow-Up Response:</strong> ${E.escapeHtml(a.applicant_response)}</div>` : ''}
+
+      <form id="owner-app-form" class="flex flex-col gap-2">
+        <div class="form-grid">
+          <div class="form-group"><label>Application Status</label>
+            <select id="oa-status" class="form-control">
+              ${E.APP_STATUSES.filter(s => s !== 'Account Activated').map(s => `<option value="${E.escapeHtml(s)}" ${a.status === s ? 'selected' : ''}>${E.escapeHtml(s)}</option>`).join('')}
+              ${a.status === 'Account Activated' ? `<option value="Account Activated" selected>Account Activated</option>` : ''}
+            </select>
+          </div>
+          <div class="form-group"><label>Approved Category</label>
+            <select id="oa-cat" class="form-control">
+              ${['Equity', 'Loan', 'Donation'].map(c => `<option ${(a.approved_category || a.category) === c ? 'selected' : ''}>${c}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group"><label>Approved Investment Amount (INR)</label><input id="oa-amt" type="number" min="0" step="0.01" class="form-control" value="${a.approved_amount_inr || a.proposed_amount_inr}" /></div>
+          <div class="form-group"><label>Assigned Equity % (Remaining Pool: ${summary.remainingPoolPct.toFixed(2)}%)</label><input id="oa-eq" type="number" min="0" max="100" step="0.01" class="form-control" value="${a.assigned_equity_pct ?? suggestedEquity}" /></div>
+        </div>
+        <div class="form-grid">
+          <div class="form-group"><label>Transaction / Payment Reference</label><input id="oa-ref" class="form-control" value="${E.escapeHtml(a.payment_ref || '')}" placeholder="UTR / Bank Ref / Receipt ID" /></div>
+          <div class="form-group"><label>Payment Method</label><input id="oa-method" class="form-control" value="${E.escapeHtml(a.payment_method || '')}" placeholder="NEFT / RTGS / UPI / Cheque" /></div>
+          <div class="form-group"><label>Payment Date</label><input id="oa-date" type="date" class="form-control" value="${E.escapeHtml(a.payment_date || '')}" /></div>
+        </div>
+        <label class="flex items-center gap-2 text-sm font-semibold">
+          <input id="oa-verified" type="checkbox" ${a.payment_verified ? 'checked' : ''} /> Payment has been independently verified against EduGM bank records
+        </label>
+        <div class="form-group"><label>Message to Applicant (for Additional Information Required)</label><textarea id="oa-info-msg" class="form-control" rows="2">${E.escapeHtml(a.info_request_message || '')}</textarea></div>
+        <div class="form-group"><label>Internal Owner Investigation Notes</label><textarea id="oa-notes" class="form-control" rows="2">${E.escapeHtml(a.owner_notes || '')}</textarea></div>
+
+        <div class="alert alert-blue text-xs">
+          <strong>Strict Activation Gate:</strong> Approving an application alone does <em>not</em> activate investor access. To activate, you must verify payment, enter a transaction reference, and click <strong>Verify &amp; Activate Investor Account</strong>.
+        </div>
+
+        <div class="flex items-center justify-between flex-wrap gap-2 mt-2">
+          <button type="submit" class="btn btn-secondary">Save Investigation Update</button>
+          ${a.status !== 'Account Activated' ? `<button type="button" id="oa-activate-btn" class="btn btn-primary">Confirm Payment &amp; Activate Investor</button>` : `<span class="badge badge-green">Account Already Activated</span>`}
+        </div>
+      </form>
+    `, 'wide');
+
+    const saveChanges = async (activateNow) => {
+      const status = activateNow ? 'Account Activated' : document.getElementById('oa-status').value;
+      const cat = document.getElementById('oa-cat').value;
+      const amt = Number(document.getElementById('oa-amt').value || 0);
+      const eq = cat === 'Equity' ? Number(document.getElementById('oa-eq').value || 0) : 0;
+      const payRef = document.getElementById('oa-ref').value.trim();
+      const payMethod = document.getElementById('oa-method').value.trim();
+      const payDate = document.getElementById('oa-date').value;
+      const verified = document.getElementById('oa-verified').checked;
+
+      if (cat === 'Equity' && eq > 0) {
+        const poolCheck = E.validateShareAllocation(summary.allocatedInvestorPct, 0, eq, summary.investorPoolMaxPct);
+        if (!poolCheck.ok) { E.showToast(poolCheck.error, 'error'); return; }
+      }
+      if (activateNow) {
+        if (!a.applicant_uid) { E.showToast('Applicant has not created a tracking login UID yet.', 'error'); return; }
+        if (!verified || payRef.length < 3 || amt <= 0) {
+          E.showToast('Payment must be verified with a valid amount and transaction reference (min 3 characters) before activation.', 'error');
+          return;
+        }
+      }
+
+      const patch = {
+        status, approved_category: cat, approved_amount_inr: amt, assigned_equity_pct: eq,
+        payment_ref: payRef, payment_method: payMethod, payment_date: payDate,
+        payment_verified: verified,
+        info_request_message: document.getElementById('oa-info-msg').value.trim(),
+        owner_notes: document.getElementById('oa-notes').value.trim(),
+        updated_at: firebase.firestore.FieldValue.serverTimestamp()
+      };
+      if (verified && !a.verified_at) {
+        patch.verified_by = E.ctx.user.uid;
+        patch.verified_at = firebase.firestore.FieldValue.serverTimestamp();
+      }
+      if (activateNow) patch.activated_at = firebase.firestore.FieldValue.serverTimestamp();
+
+      await db.collection('applications').doc(appId).update(patch);
+
+      if (activateNow) {
+        await db.collection('users').doc(a.applicant_uid).set({
+          uid: a.applicant_uid, email: a.email, full_name: a.full_name, display_name: a.full_name,
+          mobile: a.mobile || '', address: a.address || '', occupation: a.occupation || '', organisation: a.organisation || '',
+          role: 'investor', account_status: 'active',
+          verified_investment_inr: amt, share_percentage: eq,
+          can_invest: true, can_withdraw: true, can_vote: true, can_create_proposals: true,
+          frozen_investments: false, frozen_withdrawals: false,
+          activated_at: firebase.firestore.FieldValue.serverTimestamp(),
+          updated_at: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge: true });
+
+        await db.collection('shareholders_public').doc(a.applicant_uid).set({
+          uid: a.applicant_uid, display_name: a.full_name, role: 'investor',
+          share_percentage: eq, account_status: 'active',
+          eligible_owner_candidate: eq >= Math.max(25, Number(E.ctx.settings?.owner_candidate_min_share_pct ?? 25)),
+          updated_at: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge: true });
+
+        await db.collection('investments').add({
+          investor_uid: a.applicant_uid, investor_name: a.full_name, category: cat,
+          entry_type: 'investment', amount_inr: amt, equity_pct: eq,
+          payment_ref: payRef, payment_method: payMethod, payment_date: payDate,
+          reason: `Verified onboarding investment (Application ${appId})`,
+          application_id: appId, status: 'Investment Verified',
+          verified_by: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
+        });
+
+        if (eq > 0) {
+          await db.collection('share_allocations').add({
+            target_uid: a.applicant_uid, target_name: a.full_name,
+            previous_share_pct: 0, new_share_pct: eq, delta_pct: eq,
+            change_type: 'equity_allocation',
+            reason: `Initial verified equity allocation from application ${appId} (Ref: ${payRef})`,
+            equity_funding_target_inr: summary.equityFundingTargetInr,
+            actor_uid: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
+          });
+        }
+        await E.logAudit('INVESTOR_ACCOUNT_ACTIVATED', 'applications', a.applicant_uid, { appId, category: cat, amount_inr: amt, equity_pct: eq, payment_ref: payRef });
+        E.closeModal();
+        E.showToast('Investor account activated! Share login instructions below.', 'success');
+        E.openModal('Investor Activated – Login Instructions', `
+          <div class="alert alert-green mb-2">Account activated for <strong>${E.escapeHtml(a.full_name)}</strong> (${E.escapeHtml(a.email)}).</div>
+          <p class="text-sm text-muted">Share these secure login instructions with the investor (do not send passwords via insecure channels):</p>
+          <textarea class="form-control mono mt-2" rows="6" readonly onclick="this.select()">EduGM Investor Portal – Account Activated
+Portal URL: ${window.location.origin}${window.location.pathname}
+Login Email: ${a.email}
+Verified Investment: ${E.formatINR(amt)} (${cat})
+Assigned Equity: ${eq.toFixed(2)}%
+Sign in with the password you created during application, or click "Forgot Password?" to set a new password.</textarea>
+        `);
+      } else {
+        await E.logAudit('APPLICATION_UPDATED', 'applications', a.applicant_uid || null, { appId, status, amt, eq });
+        E.closeModal();
+        E.showToast('Application updated.', 'success');
+      }
+      await renderOwnerApplications(body);
+    };
+
+    document.getElementById('owner-app-form').onsubmit = (e) => { e.preventDefault(); saveChanges(false); };
+    const actBtn = document.getElementById('oa-activate-btn');
+    if (actBtn) actBtn.onclick = () => saveChanges(true);
+  }
+
+  // 3. SHAREHOLDING & CAP TABLE
+  async function renderShareholding(body) {
+    const data = await loadOwnerSnapshotData();
+    const s = E.computeShareholdingSummary(E.ctx.profile.share_percentage, data.shareholdersPublic, data.investments, E.ctx.settings);
+    const allocSnap = await E.ctx.db.collection('share_allocations').orderBy('created_at', 'desc').limit(40).get().catch(() => ({ docs: [] }));
+    const allocs = allocSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const canFirstTimeOwnerEdit = s.activeInvestedCount === 0 && !E.ctx.settings?.owner_share_initial_locked;
+    const holders = data.users.filter(u => ['owner', 'board_member', 'investor'].includes(u.role));
+
+    body.innerHTML = `
+      <div class="stats-grid">
+        <div class="card"><div class="stat-label">Owner / Admin Reserve</div><div class="stat-value">${E.formatPct(s.ownerSharePct)}</div><div class="stat-sub">Default: 60%</div></div>
+        <div class="card"><div class="stat-label">Investor Pool Allocated</div><div class="stat-value">${E.formatPct(s.allocatedInvestorPct)}</div><div class="stat-sub">Max Cap: ${s.investorPoolMaxPct}%</div></div>
+        <div class="card"><div class="stat-label">Remaining Investor Pool</div><div class="stat-value">${E.formatPct(s.remainingPoolPct)}</div><div class="stat-sub">Available for new equity</div></div>
+        <div class="card"><div class="stat-label">Equity Target</div><div class="stat-value">${E.formatINR(s.equityFundingTargetInr)}</div><div class="stat-sub">${s.equityTargetProgressPct}% funded</div></div>
+      </div>
+
+      <div class="two-col-grid mb-2">
+        <div class="card">
+          <h3>Live Ownership Bar</h3>
+          <div class="cap-bar mt-2">
+            <div class="cap-seg-owner" style="width:${Math.min(100, s.ownerSharePct)}%;"></div>
+            <div class="cap-seg-investor" style="width:${Math.min(100, s.allocatedInvestorPct)}%;"></div>
+            <div class="cap-seg-free" style="width:${Math.min(100, s.remainingPoolPct)}%;"></div>
+          </div>
+          <div class="cap-legend">
+            <span><span class="cap-dot" style="background:var(--dark-blue);"></span>Owner ${E.formatPct(s.ownerSharePct)}</span>
+            <span><span class="cap-dot" style="background:var(--primary-blue);"></span>Investors ${E.formatPct(s.allocatedInvestorPct)}</span>
+            <span><span class="cap-dot" style="background:#DCE5FE;"></span>Pool Free ${E.formatPct(s.remainingPoolPct)}</span>
+          </div>
+          <div class="kv-grid mt-2">
+            <div><div class="kv-label">Equity Raised</div><div class="kv-val">${E.formatINR(s.totals.Equity)}</div></div>
+            <div><div class="kv-label">Loan Balance</div><div class="kv-val">${E.formatINR(s.totals.Loan)}</div></div>
+            <div><div class="kv-label">Donations</div><div class="kv-val">${E.formatINR(s.totals.Donation)}</div></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>First-Time Owner Share Adjustment</h3>
+          ${canFirstTimeOwnerEdit ? `
+            <p class="text-sm text-muted mt-1">Because <strong>zero investors are active</strong> and you have not modified it yet, you may adjust your own share percentage <strong>once</strong>.</p>
+            <form id="owner-first-share-form" class="flex flex-col gap-2 mt-2">
+              <div class="form-grid">
+                <div class="form-group"><label>New Owner Share %</label><input id="ofs-val" type="number" min="1" max="100" step="0.1" class="form-control" value="${s.ownerSharePct}" required /></div>
+                <div class="form-group"><label>Reason (Mandatory)</label><input id="ofs-reason" class="form-control" required minlength="5" placeholder="Initial reserve configuration" /></div>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;">Lock &amp; Save First-Time Share</button>
+            </form>
+          ` : `
+            <div class="alert alert-blue mt-2 text-sm">Owner reserve share adjustment is <strong>locked</strong> (${s.activeInvestedCount > 0 ? `${s.activeInvestedCount} active investor(s) exist` : 'first-time adjustment already used'}). Further changes require formal governance action.</div>
+          `}
+        </div>
+      </div>
+
+      <div class="card mb-2">
+        <div class="card-header"><h3>Shareholder Cap Table</h3></div>
+        <div class="table-wrap" style="border:none; box-shadow:none;">
+          <table>
+            <thead><tr><th>Member</th><th>Role</th><th>Verified Invested</th><th>Equity Share</th><th>Implied @ Target</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              ${holders.map(u => `
+                <tr>
+                  <td><strong>${E.escapeHtml(u.full_name || u.display_name || u.email)}</strong><div class="text-xs text-muted">${E.escapeHtml(u.email)}</div></td>
+                  <td>${E.statusBadge(u.role)}</td>
+                  <td>${E.formatINR(u.verified_investment_inr || 0)}</td>
+                  <td class="font-bold text-primary">${E.formatPct(u.share_percentage || 0)}</td>
+                  <td class="text-xs text-muted">${u.role === 'owner' ? 'Reserve' : E.formatPct(E.calculateImpliedEquityPct(u.verified_investment_inr || 0, s.equityFundingTargetInr, s.investorPoolMaxPct))}</td>
+                  <td>${E.statusBadge(u.account_status || 'active')}</td>
+                  <td>${u.role !== 'owner' ? `<button class="btn btn-soft btn-sm" data-adj-uid="${u.uid}">Adjust Share</button>` : `<span class="text-xs text-muted">Protected</span>`}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h3>Ownership &amp; Allocation History (Append-Only)</h3></div>
+        <div class="table-wrap" style="border:none; box-shadow:none;">
+          <table>
+            <thead><tr><th>Date</th><th>Member</th><th>Type</th><th>Previous → New</th><th>Delta</th><th>Reason</th></tr></thead>
+            <tbody>
+              ${allocs.map(al => `
+                <tr>
+                  <td class="text-xs">${E.formatDateTime(al.created_at)}</td>
+                  <td><strong>${E.escapeHtml(al.target_name || al.target_uid)}</strong></td>
+                  <td><span class="badge badge-gray">${E.escapeHtml(al.change_type)}</span></td>
+                  <td>${E.formatPct(al.previous_share_pct)} → <strong>${E.formatPct(al.new_share_pct)}</strong></td>
+                  <td class="${Number(al.delta_pct) >= 0 ? 'text-success' : 'text-danger'} font-semibold">${Number(al.delta_pct) >= 0 ? '+' : ''}${Number(al.delta_pct || 0).toFixed(2)}%</td>
+                  <td class="text-xs">${E.escapeHtml(al.reason)}</td>
+                </tr>`).join('') || `<tr><td colspan="6" class="text-muted">No share allocation events recorded yet.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    const ofsForm = document.getElementById('owner-first-share-form');
+    if (ofsForm) {
+      ofsForm.onsubmit = (e) => {
+        e.preventDefault();
+        const nextVal = Number(document.getElementById('ofs-val').value);
+        const reason = document.getElementById('ofs-reason').value.trim();
+        const poolMax = Number((100 - nextVal).toFixed(4));
+        E.confirmAction({
+          title: 'Confirm First-Time Owner Share Change',
+          message: `Set Owner Reserve to ${nextVal}% and Investor Pool cap to ${poolMax}%? This locks permanently once saved.`,
+          confirmLabel: 'Confirm & Lock',
+          onConfirm: async () => {
+            const db = E.ctx.db;
+            const prev = Number(E.ctx.profile.share_percentage || 60);
+            const batch = db.batch();
+            batch.update(db.collection('users').doc(E.ctx.user.uid), { share_percentage: nextVal, updated_at: firebase.firestore.FieldValue.serverTimestamp() });
+            batch.set(db.collection('shareholders_public').doc(E.ctx.user.uid), {
+              uid: E.ctx.user.uid, display_name: E.ctx.profile.full_name || 'EduGM Owner',
+              role: 'owner', share_percentage: nextVal, account_status: 'active',
+              eligible_owner_candidate: nextVal >= 25, updated_at: firebase.firestore.FieldValue.serverTimestamp()
+            }, { merge: true });
+            batch.set(db.collection('share_allocations').doc(), {
+              target_uid: E.ctx.user.uid, target_name: E.ctx.profile.full_name || 'EduGM Owner',
+              previous_share_pct: prev, new_share_pct: nextVal, delta_pct: Number((nextVal - prev).toFixed(4)),
+              change_type: 'initial_owner_adjustment', reason, actor_uid: E.ctx.user.uid,
+              created_at: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            batch.set(db.collection('portal_settings').doc('governance'), {
+              owner_default_share_pct: nextVal, investor_pool_max_pct: poolMax,
+              owner_share_initial_locked: true, updated_at: firebase.firestore.FieldValue.serverTimestamp()
+            }, { merge: true });
+            await batch.commit();
+            E.ctx.profile.share_percentage = nextVal;
+            await E.loadPortalSettings();
+            await E.logAudit('OWNER_SHARE_INITIAL_CHANGE', 'shareholding', E.ctx.user.uid, { prev, nextVal, poolMax, reason });
+            E.showToast('Owner reserve updated and locked.', 'success');
+            await renderShareholding(body);
+          }
+        });
+      };
+    }
+
+    body.querySelectorAll('[data-adj-uid]').forEach(btn => {
+      const target = holders.find(u => u.uid === btn.dataset.adjUid);
+      btn.onclick = () => {
+        E.openModal(`Adjust Share Allocation: ${target.full_name || target.email}`, `
+          <p class="text-xs text-muted mb-2">Current Pool: ${E.formatPct(s.allocatedInvestorPct)} / ${s.investorPoolMaxPct}%. Investor equity pool can never exceed the configured cap.</p>
+          <form id="adj-share-form" class="flex flex-col gap-2">
+            <div class="form-group"><label>New Equity Share % (Previous: ${E.formatPct(target.share_percentage || 0)})</label><input id="as-val" type="number" step="0.01" min="0" max="${s.investorPoolMaxPct}" class="form-control" required value="${Number(target.share_percentage || 0)}" /></div>
+            <div class="form-group"><label>Mandatory Adjustment Reason *</label><textarea id="as-reason" class="form-control" rows="3" required minlength="5" placeholder="Document board approval, correction reference, or valuation basis…"></textarea></div>
+            <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Save Allocation</button></div>
+          </form>
+        `, 'narrow');
+        document.getElementById('adj-share-form').onsubmit = async (e) => {
+          e.preventDefault();
+          const prev = Number(target.share_percentage || 0);
+          const next = Number(document.getElementById('as-val').value);
+          const reason = document.getElementById('as-reason').value.trim();
+          const check = E.validateShareAllocation(s.allocatedInvestorPct, prev, next, s.investorPoolMaxPct);
+          if (!check.ok) { E.showToast(check.error, 'error'); return; }
+          const db = E.ctx.db;
+          await db.collection('users').doc(target.uid).update({ share_percentage: next, updated_at: firebase.firestore.FieldValue.serverTimestamp() });
+          await db.collection('shareholders_public').doc(target.uid).set({
+            uid: target.uid, display_name: target.full_name || target.display_name || 'Shareholder',
+            role: target.role, share_percentage: next, account_status: target.account_status || 'active',
+            eligible_owner_candidate: next >= Math.max(25, Number(E.ctx.settings?.owner_candidate_min_share_pct ?? 25)),
+            updated_at: firebase.firestore.FieldValue.serverTimestamp()
+          }, { merge: true });
+          await db.collection('share_allocations').add({
+            target_uid: target.uid, target_name: target.full_name || target.email,
+            previous_share_pct: prev, new_share_pct: next, delta_pct: Number((next - prev).toFixed(4)),
+            change_type: 'manual_adjustment', reason, equity_funding_target_inr: s.equityFundingTargetInr,
+            actor_uid: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
+          });
+          await E.logAudit('SHARE_ALLOCATION_ADJUSTED', 'shareholding', target.uid, { prev, next, reason });
+          E.closeModal();
+          E.showToast('Share allocation updated with audit entry.', 'success');
+          await renderShareholding(body);
+        };
+      };
+    });
+  }
+
+  // 4. INVESTMENT LEDGER (SEPARATED EQUITY/LOAN/DONATION + REVERSALS)
+  let ledgerFilter = 'All';
+  async function renderOwnerInvestments(body) {
+    const db = E.ctx.db;
+    const [invSnap, usersSnap] = await Promise.all([
+      db.collection('investments').orderBy('created_at', 'desc').get(),
+      db.collection('users').get()
+    ]);
+    const list = invSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const investors = usersSnap.docs.map(d => ({ uid: d.id, ...d.data() })).filter(u => ['investor', 'board_member'].includes(u.role));
+
+    body.innerHTML = `
+      <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
+        <div class="subtabs" style="margin-bottom:0;">
+          ${['All', 'Equity', 'Loan', 'Donation', 'Reversals'].map(t => `<button class="subtab-btn ${ledgerFilter === t ? 'active' : ''}" data-lf="${t}">${t}</button>`).join('')}
+        </div>
+        <div class="flex gap-1">
+          <button id="exp-ledger-csv" class="btn btn-secondary btn-sm">Export CSV</button>
+          <button id="add-correction-btn" class="btn btn-soft btn-sm">+ Correction / Reversal</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Date</th><th>Investor</th><th>Type</th><th>Category</th><th>Amount (INR)</th><th>Equity %</th><th>Ref</th><th>Status</th><th>Reason</th></tr></thead>
+          <tbody id="ledger-tbody"></tbody>
+        </table>
+      </div>
+    `;
+
+    const draw = () => {
+      const filtered = list.filter(i => {
+        if (ledgerFilter === 'All') return true;
+        if (ledgerFilter === 'Reversals') return ['reversal', 'correction', 'repayment'].includes(i.entry_type);
+        return i.category === ledgerFilter;
+      });
+      document.getElementById('ledger-tbody').innerHTML = filtered.map(i => `
+        <tr>
+          <td class="text-xs">${E.formatDate(i.payment_date || i.created_at)}</td>
+          <td><strong>${E.escapeHtml(i.investor_name || i.investor_uid)}</strong></td>
+          <td><span class="badge badge-gray">${E.escapeHtml(i.entry_type || 'investment')}</span></td>
+          <td>${E.escapeHtml(i.category)}</td>
+          <td class="font-semibold ${Number(i.amount_inr) < 0 ? 'text-danger' : ''}">${E.formatINR(i.amount_inr)}</td>
+          <td>${i.equity_pct ? E.formatPct(i.equity_pct) : '—'}</td>
+          <td class="mono">${E.escapeHtml(i.payment_ref || '—')}</td>
+          <td>${E.statusBadge(i.status)}</td>
+          <td class="text-xs text-muted">${E.escapeHtml(i.reason || '—')}</td>
+        </tr>`).join('') || `<tr><td colspan="9">${E.renderEmptyState('No ledger entries', 'Verified investments, corrections, and repayments appear permanently here.')}</td></tr>`;
+    };
+    draw();
+
+    body.querySelectorAll('[data-lf]').forEach(b => { b.onclick = () => { ledgerFilter = b.dataset.lf; renderOwnerInvestments(body); }; });
+    document.getElementById('exp-ledger-csv').onclick = () => {
+      E.downloadCsv('edugm_investment_ledger.csv', ['Date', 'Investor', 'Type', 'Category', 'Amount INR', 'Equity %', 'Reference', 'Status', 'Reason'],
+        list.map(i => [E.formatDate(i.payment_date || i.created_at), i.investor_name || i.investor_uid, i.entry_type || 'investment', i.category, i.amount_inr, i.equity_pct || 0, i.payment_ref || '', i.status, i.reason || '']));
+    };
+    document.getElementById('add-correction-btn').onclick = () => {
+      if (!investors.length) { E.showToast('No active investors yet.', 'error'); return; }
+      E.openModal('Record Correction / Reversal Entry', `
+        <div class="alert alert-blue mb-2 text-xs">Financial records are never deleted. Corrections and reversals append a new auditable ledger entry.</div>
+        <form id="corr-form" class="flex flex-col gap-2">
+          <div class="form-group"><label>Investor *</label><select id="cf-uid" class="form-control">${investors.map(u => `<option value="${u.uid}" data-name="${E.escapeHtml(u.full_name || u.email)}">${E.escapeHtml(u.full_name || u.email)}</option>`).join('')}</select></div>
+          <div class="form-grid">
+            <div class="form-group"><label>Entry Type</label><select id="cf-type" class="form-control"><option value="correction">correction</option><option value="reversal">reversal</option></select></div>
+            <div class="form-group"><label>Category</label><select id="cf-cat" class="form-control"><option>Equity</option><option>Loan</option><option>Donation</option></select></div>
+          </div>
+          <div class="form-grid">
+            <div class="form-group"><label>Signed Amount (use negative for reversal)</label><input id="cf-amt" type="number" step="0.01" class="form-control" required /></div>
+            <div class="form-group"><label>Reference</label><input id="cf-ref" class="form-control" required /></div>
+          </div>
+          <div class="form-group"><label>Mandatory Reason *</label><textarea id="cf-reason" class="form-control" rows="3" required minlength="8"></textarea></div>
+          <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Append Ledger Entry</button></div>
+        </form>
+      `);
+      document.getElementById('corr-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const sel = document.getElementById('cf-uid');
+        const uid = sel.value;
+        const name = sel.options[sel.selectedIndex].dataset.name;
+        const entryType = document.getElementById('cf-type').value;
+        const amt = Number(document.getElementById('cf-amt').value);
+        const cat = document.getElementById('cf-cat').value;
+        const reason = document.getElementById('cf-reason').value.trim();
+        await db.collection('investments').add({
+          investor_uid: uid, investor_name: name, category: cat, entry_type: entryType,
+          amount_inr: amt, equity_pct: 0, payment_ref: document.getElementById('cf-ref').value.trim(),
+          reason, status: entryType === 'reversal' ? 'Reversed' : 'Correction',
+          verified_by: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
+        });
+        await E.logAudit(`LEDGER_${entryType.toUpperCase()}`, 'finance', uid, { cat, amt, reason });
+        E.closeModal();
+        E.showToast('Audit correction entry recorded.', 'success');
+        await renderOwnerInvestments(body);
+      };
+    };
+  }
+
+  // 5. AGREEMENTS & CODEBIHIN INTRA FAST SIGN (OWNER)
+  async function renderOwnerAgreements(body) {
+    const db = E.ctx.db;
+    const signCfg = (E.ctx.config && E.ctx.config.intraFastSign) || {};
+    const [agrSnap, usersSnap] = await Promise.all([
+      db.collection('agreements').orderBy('created_at', 'desc').get(),
+      db.collection('users').get()
+    ]);
+    const list = agrSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const investors = usersSnap.docs.map(d => ({ uid: d.id, ...d.data() })).filter(u => ['investor', 'board_member', 'applicant'].includes(u.role));
+
+    body.innerHTML = `
+      <div class="card mb-2 flex items-center justify-between flex-wrap gap-2">
+        <div>
+          <h3>Agreements &amp; CodeBihin Intra Fast Sign</h3>
+          <p class="text-sm text-muted">Upload agreements for specific investors. Status: ${signCfg.enabled ? '<span class="badge badge-green">API Enabled</span>' : '<span class="badge badge-amber">API Disabled in config.js</span>'}</p>
+        </div>
+        <button id="upload-agr-btn" class="btn btn-primary">+ Upload Agreement</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Agreement</th><th>Investor</th><th>Category</th><th>Status</th><th>Evidence</th><th>Actions</th></tr></thead>
+          <tbody>
+            ${list.map(a => `
+              <tr>
+                <td><strong>${E.escapeHtml(a.title)}</strong><div class="text-xs text-muted">${E.formatDate(a.created_at)}</div></td>
+                <td>${E.escapeHtml(a.investor_name || a.investor_uid)}</td>
+                <td>${E.escapeHtml(a.category || 'General')}</td>
+                <td>${E.statusBadge(a.fast_sign_status || 'pending')}</td>
+                <td class="mono text-xs">${a.verification_evidence ? E.escapeHtml(typeof a.verification_evidence === 'string' ? a.verification_evidence.slice(0, 24) : 'Verified') : '—'}</td>
+                <td>
+                  <div class="flex flex-wrap gap-1">
+                    <button class="btn btn-secondary btn-sm" data-read-agr="${a.id}">View</button>
+                    ${signCfg.enabled && a.fast_sign_status === 'pending' ? `<button class="btn btn-soft btn-sm" data-send-agr="${a.id}">Send Fast Sign</button>` : ''}
+                  </div>
+                </td>
+              </tr>`).join('') || `<tr><td colspan="6">${E.renderEmptyState('No agreements uploaded', 'Upload an agreement PDF and assign it to an investor.')}</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    body.querySelectorAll('[data-read-agr]').forEach(btn => {
+      btn.onclick = () => E.openDocumentPreviewModal(list.find(x => x.id === btn.dataset.readAgr));
+    });
+    body.querySelectorAll('[data-send-agr]').forEach(btn => {
+      const agr = list.find(x => x.id === btn.dataset.sendAgr);
+      btn.onclick = async () => {
+        try {
+          const resp = await E.callIntraFastSign(signCfg.createRequestPath || '/envelopes', 'POST', {
+            agreement_id: agr.id, title: agr.title, file_url: agr.file_url, signer_uid: agr.investor_uid
+          });
+          await db.collection('agreements').doc(agr.id).update({
+            fast_sign_status: 'sent', envelope_id: resp.envelope_id || resp.id || '',
+            sent_at: firebase.firestore.FieldValue.serverTimestamp(), updated_at: firebase.firestore.FieldValue.serverTimestamp()
+          });
+          await E.logAudit('AGREEMENT_SENT_FAST_SIGN', 'agreements', agr.investor_uid, { agreement_id: agr.id });
+          E.showToast('Sent to CodeBihin Intra Fast Sign.', 'success');
+          await renderOwnerAgreements(body);
+        } catch (err) { E.showToast(err.message, 'error'); }
+      };
+    });
+
+    document.getElementById('upload-agr-btn').onclick = () => {
+      if (!investors.length) { E.showToast('No investor or applicant accounts found.', 'error'); return; }
+      E.openModal('Upload Investment Agreement', `
+        <form id="agr-up-form" class="flex flex-col gap-2">
+          <div class="form-group"><label>Intended Investor *</label><select id="au-uid" class="form-control">${investors.map(u => `<option value="${u.uid}" data-name="${E.escapeHtml(u.full_name || u.email)}">${E.escapeHtml(u.full_name || u.email)} (${E.escapeHtml(u.role)})</option>`).join('')}</select></div>
+          <div class="form-grid">
+            <div class="form-group"><label>Title *</label><input id="au-title" class="form-control" required placeholder="e.g., Shareholder Equity Agreement v1" /></div>
+            <div class="form-group"><label>Category</label><select id="au-cat" class="form-control"><option>Equity</option><option>Loan</option><option>Donation</option><option>NDA</option><option>Governance</option><option>General</option></select></div>
+          </div>
+          <div class="form-group"><label>Upload PDF / Document (max 10MB)</label><input id="au-file" type="file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.webp" /></div>
+          <div class="form-group"><label>Or Hosted PDF URL (https://)</label><input id="au-url" type="url" class="form-control" placeholder="https://..." /></div>
+          <div class="form-group"><label>Readable Key Clauses / Agreement Text (shown inside portal)</label><textarea id="au-text" class="form-control" rows="4" placeholder="Paste key clauses or full text for easy in-portal reading…"></textarea></div>
+          <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary" id="au-submit">Save &amp; Assign Agreement</button></div>
+        </form>
+      `, 'wide');
+      document.getElementById('agr-up-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById('au-submit');
+        btn.disabled = true; btn.textContent = 'Uploading…';
+        try {
+          const sel = document.getElementById('au-uid');
+          const invUid = sel.value;
+          const invName = sel.options[sel.selectedIndex].dataset.name;
+          let fileUrl = document.getElementById('au-url').value.trim();
+          let fileName = '';
+          const file = document.getElementById('au-file').files[0];
+          if (file) {
+            const up = await E.uploadFile(`agreements/${invUid}`, file);
+            fileUrl = up.url; fileName = up.name;
+          }
+          const ref = await db.collection('agreements').add({
+            investor_uid: invUid, investor_name: invName,
+            title: document.getElementById('au-title').value.trim(),
+            category: document.getElementById('au-cat').value,
+            file_url: fileUrl, file_name: fileName,
+            document_text: document.getElementById('au-text').value.trim(),
+            fast_sign_status: 'pending', uploaded_by: E.ctx.user.uid,
+            created_at: firebase.firestore.FieldValue.serverTimestamp(),
+            updated_at: firebase.firestore.FieldValue.serverTimestamp()
+          });
+          await E.logAudit('AGREEMENT_UPLOADED', 'agreements', invUid, { agreement_id: ref.id });
+          E.closeModal();
+          E.showToast('Agreement assigned to investor.', 'success');
+          await renderOwnerAgreements(body);
+        } catch (err) {
+          E.showToast(err.message, 'error');
+          btn.disabled = false; btn.textContent = 'Save & Assign Agreement';
+        }
+      };
+    };
+  }
+
+  // 6. WITHDRAWALS (APPROVE / REJECT / INFO / MANUAL REPAYMENT)
+  async function renderOwnerWithdrawals(body) {
+    const db = E.ctx.db;
+    const snap = await db.collection('withdrawals').orderBy('created_at', 'desc').get();
+    const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+    body.innerHTML = `
+      <div class="alert alert-blue mb-2 text-sm">Funds are <strong>never</strong> transferred automatically. Verify external payment manually before recording a repayment entry.</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Date</th><th>Investor</th><th>Category</th><th>Amount</th><th>Status</th><th>Repayment Ref</th><th>Action</th></tr></thead>
+          <tbody>
+            ${list.map(w => `
+              <tr>
+                <td class="text-xs">${E.formatDate(w.created_at)}</td>
+                <td><strong>${E.escapeHtml(w.investor_name || w.investor_uid)}</strong></td>
+                <td>${E.escapeHtml(w.category)}</td>
+                <td class="font-semibold">${E.formatINR(w.amount_inr)}</td>
+                <td>${E.statusBadge(w.status)}</td>
+                <td class="mono text-xs">${E.escapeHtml(w.repayment_ref || '—')}</td>
+                <td><button class="btn btn-secondary btn-sm" data-manage-wd="${w.id}">Review</button></td>
+              </tr>`).join('') || `<tr><td colspan="7">${E.renderEmptyState('No withdrawal requests', 'Investor requests will appear here for review.')}</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    body.querySelectorAll('[data-manage-wd]').forEach(btn => {
+      const w = list.find(x => x.id === btn.dataset.manageWd);
+      btn.onclick = () => {
+        E.openModal(`Withdrawal Request: ${w.investor_name || w.investor_uid}`, `
+          <div class="kv-grid mb-2">
+            <div><div class="kv-label">Category</div><div class="kv-val">${E.escapeHtml(w.category)}</div></div>
+            <div><div class="kv-label">Amount</div><div class="kv-val">${E.formatINR(w.amount_inr)}</div></div>
+            <div><div class="kv-label">Bank / UPI</div><div class="text-sm">${E.escapeHtml(w.bank_or_upi_details || '—')}</div></div>
+            <div><div class="kv-label">Reason</div><div class="text-sm">${E.escapeHtml(w.reason)}</div></div>
+          </div>
+          ${w.applicant_response ? `<div class="alert alert-blue mb-2 text-sm"><strong>Investor Response:</strong> ${E.escapeHtml(w.applicant_response)}</div>` : ''}
+          <form id="wd-own-form" class="flex flex-col gap-2">
+            <div class="form-group"><label>Decision / Status</label>
+              <select id="wo-status" class="form-control">
+                ${['pending', 'info_required', 'approved', 'rejected', 'repaid'].map(s => `<option value="${s}" ${w.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-group"><label>Owner Note / Info Request</label><textarea id="wo-notes" class="form-control" rows="2">${E.escapeHtml(w.owner_notes || '')}</textarea></div>
+            <hr class="divider" />
+            <div class="text-xs font-semibold text-muted">Manual Repayment Verification (required when status = repaid)</div>
+            <div class="form-grid">
+              <div class="form-group"><label>Repayment UTR / Ref</label><input id="wo-ref" class="form-control" value="${E.escapeHtml(w.repayment_ref || '')}" /></div>
+              <div class="form-group"><label>Repayment Date</label><input id="wo-date" type="date" class="form-control" value="${E.escapeHtml(w.repayment_date || '')}" /></div>
+              <div class="form-group"><label>Paid Amount (INR)</label><input id="wo-amt" type="number" step="0.01" class="form-control" value="${w.repayment_amount_inr || w.amount_inr}" /></div>
+            </div>
+            <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Save Decision</button></div>
+          </form>
+        `, 'wide');
+        document.getElementById('wd-own-form').onsubmit = async (e) => {
+          e.preventDefault();
+          const st = document.getElementById('wo-status').value;
+          const ref = document.getElementById('wo-ref').value.trim();
+          const paidDate = document.getElementById('wo-date').value;
+          const paidAmt = Number(document.getElementById('wo-amt').value || 0);
+          if (st === 'repaid' && (!ref || !paidDate || paidAmt <= 0)) {
+            E.showToast('Repayment reference, date, and amount are required to mark as repaid.', 'error'); return;
+          }
+          await db.collection('withdrawals').doc(w.id).update({
+            status: st, owner_notes: document.getElementById('wo-notes').value.trim(),
+            repayment_ref: ref, repayment_date: paidDate, repayment_amount_inr: paidAmt,
+            processed_by: E.ctx.user.uid, processed_at: firebase.firestore.FieldValue.serverTimestamp(),
+            updated_at: firebase.firestore.FieldValue.serverTimestamp()
+          });
+          if (st === 'repaid' && w.status !== 'repaid') {
+            await db.collection('investments').add({
+              investor_uid: w.investor_uid, investor_name: w.investor_name || '',
+              category: w.category, entry_type: 'repayment', amount_inr: -Math.abs(paidAmt),
+              equity_pct: 0, payment_ref: ref, payment_date: paidDate,
+              reason: `Manual repayment for withdrawal ${w.id}`, status: 'Repaid',
+              verified_by: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
+            });
+          }
+          await E.logAudit(`WITHDRAWAL_${st.toUpperCase()}`, 'withdrawals', w.investor_uid, { withdrawal_id: w.id, ref });
+          E.closeModal();
+          E.showToast('Withdrawal record updated.', 'success');
+          await renderOwnerWithdrawals(body);
+        };
+      };
+    });
+  }
+
+  // 7. NOTICES & PRIVATE MESSAGES
+  async function renderOwnerNotices(body) {
+    const db = E.ctx.db;
+    const [noticeSnap, usersSnap] = await Promise.all([
+      db.collection('notices').orderBy('created_at', 'desc').get(),
+      db.collection('users').get()
+    ]);
+    const notices = noticeSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const investors = usersSnap.docs.map(d => ({ uid: d.id, ...d.data() })).filter(u => ['investor', 'board_member'].includes(u.role));
+
+    body.innerHTML = `
+      <div class="card mb-2 flex items-center justify-between flex-wrap gap-2">
+        <div><h3>Owner Notices</h3><p class="text-sm text-muted">Broadcast announcements to everyone or selected shareholders.</p></div>
+        <button id="send-notice-btn" class="btn btn-primary">+ Send Notice</button>
+      </div>
+      ${notices.map(n => `
+        <div class="card mb-2">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div class="flex items-center gap-1">
+              <h4>${E.escapeHtml(n.title)}</h4>
+              <span class="badge ${n.priority === 'urgent' ? 'badge-red' : n.priority === 'important' ? 'badge-amber' : 'badge-blue'}">${E.escapeHtml(n.priority || 'normal')}</span>
+              <span class="badge badge-gray">${(n.target_uids || []).length === 0 ? 'All Shareholders' : `${n.target_uids.length} Selected`}</span>
+            </div>
+            <span class="text-xs text-muted">${E.formatDateTime(n.created_at)}</span>
+          </div>
+          <p class="text-sm mt-1" style="white-space:pre-wrap;">${E.escapeHtml(n.body)}</p>
+        </div>`).join('') || `<div class="card">${E.renderEmptyState('No notices sent', 'Publish an official notice above.')}</div>`}
+    `;
+
+    document.getElementById('send-notice-btn').onclick = () => {
+      E.openModal('Send Official Notice', `
+        <form id="notice-form" class="flex flex-col gap-2">
+          <div class="form-group"><label>Title *</label><input id="nf-title" class="form-control" required maxlength="200" /></div>
+          <div class="form-grid">
+            <div class="form-group"><label>Priority</label><select id="nf-prio" class="form-control"><option value="normal">Normal</option><option value="important">Important</option><option value="urgent">Urgent</option></select></div>
+            <div class="form-group"><label>Audience</label><select id="nf-scope" class="form-control"><option value="all">All Active Shareholders</option><option value="selected">Selected Investors Only</option></select></div>
+          </div>
+          <div id="nf-sel-wrap" class="hidden">
+            <div class="kv-label mb-1">Select Recipients</div>
+            <div class="check-list">
+              ${investors.map(u => `<label class="check-row"><span><input type="checkbox" value="${u.uid}" style="margin-right:0.5rem;" />${E.escapeHtml(u.full_name || u.email)}</span><span class="text-xs text-muted">${E.escapeHtml(u.role)}</span></label>`).join('') || '<p class="text-xs text-muted">No active investors.</p>'}
+            </div>
+          </div>
+          <div class="form-group"><label>Notice Body *</label><textarea id="nf-body" class="form-control" rows="5" required></textarea></div>
+          <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Publish Notice</button></div>
+        </form>
+      `);
+      document.getElementById('nf-scope').onchange = (e) => {
+        document.getElementById('nf-sel-wrap').classList.toggle('hidden', e.target.value !== 'selected');
+      };
+      document.getElementById('notice-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const scope = document.getElementById('nf-scope').value;
+        const targets = scope === 'selected' ? [...document.querySelectorAll('#nf-sel-wrap input:checked')].map(i => i.value) : [];
+        if (scope === 'selected' && !targets.length) { E.showToast('Pick at least one recipient.', 'error'); return; }
+        await db.collection('notices').add({
+          title: document.getElementById('nf-title').value.trim(),
+          body: document.getElementById('nf-body').value.trim(),
+          priority: document.getElementById('nf-prio').value,
+          target_scope: scope, target_uids: targets,
+          created_by: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
+        });
+        await E.logAudit('NOTICE_SENT', 'notices', null, { scope, count: targets.length });
+        E.closeModal();
+        E.showToast('Notice published.', 'success');
+        await renderOwnerNotices(body);
+      };
+    };
+  }
+
+  let selectedMsgUid = null;
+  async function renderOwnerMessages(body) {
+    const db = E.ctx.db;
+    const [usersSnap, msgSnap] = await Promise.all([
+      db.collection('users').get(),
+      db.collection('messages').get()
+    ]);
+    const investors = usersSnap.docs.map(d => ({ uid: d.id, ...d.data() })).filter(u => ['investor', 'board_member', 'suspended'].includes(u.role));
+    const allMsgs = msgSnap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => E.toTimestampMs(a.created_at) - E.toTimestampMs(b.created_at));
+    if (!selectedMsgUid && investors.length) selectedMsgUid = investors[0].uid;
+    const thread = allMsgs.filter(m => m.investor_uid === selectedMsgUid);
+    const activeUser = investors.find(u => u.uid === selectedMsgUid);
+
+    body.innerHTML = `
+      <div class="messages-layout">
+        <div class="messages-list">
+          ${investors.map(u => {
+            const unread = allMsgs.filter(m => m.investor_uid === u.uid && !m.read_by_owner && m.sender_uid !== E.ctx.user.uid).length;
+            return `<button class="msg-contact ${u.uid === selectedMsgUid ? 'active' : ''}" data-msg-uid="${u.uid}">
+              <div><div class="font-semibold text-sm">${E.escapeHtml(u.full_name || u.email)}</div><div class="text-xs text-muted">${E.escapeHtml(u.role)}</div></div>
+              ${unread ? `<span class="nav-count">${unread}</span>` : ''}
+            </button>`;
+          }).join('') || `<div class="p-3 text-xs text-muted" style="padding:1rem;">No shareholders yet.</div>`}
+        </div>
+        <div class="messages-thread">
+          ${activeUser ? `
+            <div style="padding:0.75rem 1rem; border-bottom:1px solid var(--border-subtle); font-weight:600;">${E.escapeHtml(activeUser.full_name || activeUser.email)}</div>
+            <div class="messages-feed" id="own-msg-feed">
+              ${thread.map(m => `<div class="bubble ${m.sender_uid === E.ctx.user.uid ? 'me' : 'them'}"><div>${E.escapeHtml(m.body)}</div><div class="bubble-meta">${E.escapeHtml(m.sender_name || m.sender_role)} • ${E.formatDateTime(m.created_at)}</div></div>`).join('') || E.renderEmptyState('No messages yet', 'Send a private message below.')}
+            </div>
+            <form id="own-msg-form" class="messages-composer">
+              <input id="own-msg-input" class="form-control" required placeholder="Write a private reply…" />
+              <button type="submit" class="btn btn-primary">Send</button>
+            </form>
+          ` : `<div class="empty-state">Select a shareholder to view their private thread.</div>`}
+        </div>
+      </div>
+    `;
+    const feed = document.getElementById('own-msg-feed');
+    if (feed) feed.scrollTop = feed.scrollHeight;
+    body.querySelectorAll('[data-msg-uid]').forEach(b => {
+      b.onclick = () => { selectedMsgUid = b.dataset.msgUid; renderOwnerMessages(body); };
+    });
+    const form = document.getElementById('own-msg-form');
+    if (form) {
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const text = document.getElementById('own-msg-input').value.trim();
+        if (!text) return;
+        await db.collection('messages').add({
+          investor_uid: selectedMsgUid, sender_uid: E.ctx.user.uid,
+          sender_name: E.ctx.profile.full_name || 'EduGM Owner', sender_role: 'owner',
+          body: text, read_by_owner: true, read_by_investor: false,
+          created_at: firebase.firestore.FieldValue.serverTimestamp()
+        });
+        await E.logAudit('PRIVATE_MESSAGE_SENT', 'messages', selectedMsgUid, {});
+        await renderOwnerMessages(body);
+      };
+    }
+  }
+
+  // 8. ADMIN SECURITY, PERMISSIONS & GLOBAL SETTINGS
+  async function renderOwnerSecurity(body) {
+    const db = E.ctx.db;
+    const settings = await E.loadPortalSettings();
+    const usersSnap = await db.collection('users').get();
+    const users = usersSnap.docs.map(d => ({ uid: d.id, ...d.data() })).filter(u => u.role !== 'owner');
+
+    body.innerHTML = `
+      <div class="two-col-grid mb-2">
+        <div class="card">
+          <h3>Global Safety Controls</h3>
+          <div class="toggle-row">
+            <div><div class="font-semibold text-sm">Freeze New Investments</div><div class="text-xs text-muted">Temporarily pauses new investment actions globally.</div></div>
+            <label class="switch danger"><input id="tg-inv" type="checkbox" ${settings.investments_frozen ? 'checked' : ''} /><span class="slider"></span></label>
+          </div>
+          <div class="toggle-row">
+            <div><div class="font-semibold text-sm">Freeze Withdrawals</div><div class="text-xs text-muted">Blocks new withdrawal requests while keeping records intact.</div></div>
+            <label class="switch danger"><input id="tg-wd" type="checkbox" ${settings.withdrawals_frozen ? 'checked' : ''} /><span class="slider"></span></label>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Governance Parameters</h3>
+          <form id="gov-settings-form" class="form-grid mt-1">
+            <div class="form-group"><label>Equity Funding Target (INR)</label><input id="gs-target" type="number" class="form-control" value="${settings.equity_funding_target_inr}" required /></div>
+            <div class="form-group"><label>Proposal Support Min %</label><input id="gs-sup" type="number" min="1" max="100" class="form-control" value="${settings.proposal_support_min_pct}" required /></div>
+            <div class="form-group"><label>Owner Candidate Min % (≥25%)</label><input id="gs-cand" type="number" min="25" max="100" class="form-control" value="${Math.max(25, settings.owner_candidate_min_share_pct || 25)}" required /></div>
+            <div class="form-group"><label>Majority Threshold %</label><input id="gs-maj" type="number" min="1" max="100" class="form-control" value="${settings.majority_threshold_pct}" required /></div>
+            <div style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary btn-sm">Save Governance Settings</button></div>
+          </form>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h3>Investor Accounts, Permissions &amp; Protected Removal</h3></div>
+        <div class="alert alert-blue mb-2 text-xs">
+          <strong>Protection Rule:</strong> Suspended or frozen accounts retain all signed agreements, ownership, and financial records. Invested shareholders <strong>cannot</strong> be removed without a formal <strong>Investor Removal Vote</strong> supported by allegation and proof.
+        </div>
+        <div class="table-wrap" style="border:none; box-shadow:none;">
+          <table>
+            <thead><tr><th>Account</th><th>Role / Equity</th><th>Status</th><th>Permissions</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${users.map(u => `
+                <tr>
+                  <td><strong>${E.escapeHtml(u.full_name || u.email)}</strong><div class="text-xs text-muted">${E.escapeHtml(u.email)}</div></td>
+                  <td>${E.statusBadge(u.role)} <span class="text-xs font-semibold">${E.formatPct(u.share_percentage || 0)}</span></td>
+                  <td>${E.statusBadge(u.account_status || 'active')}</td>
+                  <td class="text-xs">
+                    Vote: ${u.can_vote !== false ? '✓' : '✕'} • Prop: ${u.can_create_proposals !== false ? '✓' : '✕'}<br>
+                    Inv: ${!u.frozen_investments ? '✓' : 'Frozen'} • Wd: ${!u.frozen_withdrawals ? '✓' : 'Frozen'}
+                  </td>
+                  <td>
+                    <div class="flex flex-wrap gap-1">
+                      <button class="btn btn-secondary btn-sm" data-sec-edit="${u.uid}">Manage</button>
+                      <button class="btn btn-soft btn-sm" data-sec-act="${u.uid}">Activity</button>
+                      ${['investor', 'board_member'].includes(u.role) && Number(u.share_percentage || 0) > 0 ? `<button class="btn btn-danger btn-sm" onclick="EduGM.navigate('voting', 'investor_removal')">Removal Vote</button>` : ''}
+                    </div>
+                  </td>
+                </tr>`).join('') || `<tr><td colspan="5">${E.renderEmptyState('No non-owner accounts', 'Activated investors and applicants appear here.')}</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    const toggleSetting = async (field, val) => {
+      await db.collection('portal_settings').doc('governance').set({ [field]: val, updated_at: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true });
+      await E.loadPortalSettings();
+      await E.logAudit(`SETTING_${field.toUpperCase()}`, 'security', null, { value: val });
+      E.showToast('Setting updated.', 'success');
+    };
+    document.getElementById('tg-inv').onchange = (e) => toggleSetting('investments_frozen', e.target.checked);
+    document.getElementById('tg-wd').onchange = (e) => toggleSetting('withdrawals_frozen', e.target.checked);
+
+    document.getElementById('gov-settings-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const patch = {
+        equity_funding_target_inr: Number(document.getElementById('gs-target').value),
+        proposal_support_min_pct: Number(document.getElementById('gs-sup').value),
+        owner_candidate_min_share_pct: Math.max(25, Number(document.getElementById('gs-cand').value)),
+        majority_threshold_pct: Number(document.getElementById('gs-maj').value),
+        updated_at: firebase.firestore.FieldValue.serverTimestamp()
+      };
+      await db.collection('portal_settings').doc('governance').set(patch, { merge: true });
+      await E.loadPortalSettings();
+      await E.logAudit('GOVERNANCE_SETTINGS_UPDATED', 'security', null, patch);
+      E.showToast('Governance parameters saved.', 'success');
+    };
+
+    body.querySelectorAll('[data-sec-edit]').forEach(btn => {
+      const u = users.find(x => x.uid === btn.dataset.secEdit);
+      btn.onclick = () => openManageAccountModal(u, body);
+    });
+    body.querySelectorAll('[data-sec-act]').forEach(btn => {
+      const u = users.find(x => x.uid === btn.dataset.secAct);
+      btn.onclick = () => openInvestorActivityModal(u);
+    });
+  }
+
+  function openManageAccountModal(u, body) {
+    E.openModal(`Security Controls: ${u.full_name || u.email}`, `
+      <form id="sec-acc-form" class="flex flex-col gap-2">
+        <div class="form-group"><label>Account Login Status</label>
+          <select id="sa-status" class="form-control">
+            <option value="active" ${u.account_status === 'active' ? 'selected' : ''}>active</option>
+            <option value="suspended" ${u.account_status === 'suspended' ? 'selected' : ''}>suspended (Login Disabled, Records Retained)</option>
+          </select>
+        </div>
+        <label class="flex items-center gap-2 text-sm"><input id="sa-fi" type="checkbox" ${u.frozen_investments ? 'checked' : ''} /> Freeze New Investments</label>
+        <label class="flex items-center gap-2 text-sm"><input id="sa-fw" type="checkbox" ${u.frozen_withdrawals ? 'checked' : ''} /> Freeze Withdrawals</label>
+        <label class="flex items-center gap-2 text-sm"><input id="sa-vote" type="checkbox" ${u.can_vote !== false ? 'checked' : ''} /> Allow Voting</label>
+        <label class="flex items-center gap-2 text-sm"><input id="sa-prop" type="checkbox" ${u.can_create_proposals !== false ? 'checked' : ''} /> Allow Creating Proposals</label>
+        <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Save Controls</button></div>
+      </form>
+    `, 'narrow');
+    document.getElementById('sec-acc-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const patch = {
+        account_status: document.getElementById('sa-status').value,
+        frozen_investments: document.getElementById('sa-fi').checked,
+        frozen_withdrawals: document.getElementById('sa-fw').checked,
+        can_vote: document.getElementById('sa-vote').checked,
+        can_create_proposals: document.getElementById('sa-prop').checked,
+        updated_at: firebase.firestore.FieldValue.serverTimestamp()
+      };
+      await E.ctx.db.collection('users').doc(u.uid).update(patch);
+      await E.ctx.db.collection('shareholders_public').doc(u.uid).update({ account_status: patch.account_status, updated_at: firebase.firestore.FieldValue.serverTimestamp() }).catch(() => {});
+      await E.logAudit('ACCOUNT_CONTROLS_UPDATED', 'security', u.uid, patch);
+      E.closeModal();
+      E.showToast('Account security controls updated.', 'success');
+      await renderOwnerSecurity(body);
+    };
+  }
+
+  async function openInvestorActivityModal(u) {
+    const db = E.ctx.db;
+    const [invSnap, agrSnap, wdSnap, logSnap] = await Promise.all([
+      db.collection('investments').where('investor_uid', '==', u.uid).get(),
+      db.collection('agreements').where('investor_uid', '==', u.uid).get(),
+      db.collection('withdrawals').where('investor_uid', '==', u.uid).get(),
+      db.collection('audit_logs').where('target_uid', '==', u.uid).get()
+    ]);
+    E.openModal(`Complete Activity: ${u.full_name || u.email}`, `
+      <div class="kv-grid mb-2">
+        <div><div class="kv-label">Role</div><div class="kv-val">${E.escapeHtml(u.role)}</div></div>
+        <div><div class="kv-label">Equity Share</div><div class="kv-val">${E.formatPct(u.share_percentage || 0)}</div></div>
+        <div><div class="kv-label">Verified Total</div><div class="kv-val">${E.formatINR(u.verified_investment_inr || 0)}</div></div>
+        <div><div class="kv-label">Mobile</div><div class="kv-val">${E.escapeHtml(u.mobile || '—')}</div></div>
+      </div>
+      <div class="stats-grid" style="grid-template-columns:repeat(3,1fr);">
+        <div class="card"><div class="stat-label">Investments</div><div class="stat-value">${invSnap.size}</div></div>
+        <div class="card"><div class="stat-label">Agreements</div><div class="stat-value">${agrSnap.size}</div></div>
+        <div class="card"><div class="stat-label">Withdrawals</div><div class="stat-value">${wdSnap.size}</div></div>
+      </div>
+      <h4 class="mb-1">Audit History (${logSnap.size})</h4>
+      <div class="table-wrap"><table><thead><tr><th>Action</th><th>Date</th></tr></thead><tbody>
+        ${logSnap.docs.map(d => d.data()).sort((a, b) => E.toTimestampMs(b.created_at) - E.toTimestampMs(a.created_at)).slice(0, 15).map(l => `<tr><td class="text-xs font-semibold">${E.escapeHtml(l.action)}</td><td class="text-xs text-muted">${E.formatDateTime(l.created_at)}</td></tr>`).join('') || '<tr><td colspan="2" class="text-xs text-muted">No events.</td></tr>'}
+      </tbody></table></div>
+    `, 'wide');
+  }
+
+  // 9. APPEND-ONLY AUDIT TRAIL
+  async function renderAuditTrail(body) {
+    const snap = await E.ctx.db.collection('audit_logs').orderBy('created_at', 'desc').limit(200).get();
+    const logs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    body.innerHTML = `
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <input id="au-search" class="form-control search-input" placeholder="Search action, actor, target…" />
+          <select id="au-cat" class="form-control" style="width:auto;">
+            <option value="">All Categories</option>
+            ${[...new Set(logs.map(l => l.category || 'general'))].map(c => `<option value="${E.escapeHtml(c)}">${E.escapeHtml(c)}</option>`).join('')}
+          </select>
+        </div>
+        <button id="au-csv" class="btn btn-secondary btn-sm">Export CSV</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Timestamp</th><th>Action</th><th>Category</th><th>Actor</th><th>Details</th></tr></thead>
+          <tbody id="au-tbody"></tbody>
+        </table>
+      </div>
+    `;
+    const draw = () => {
+      const q = (document.getElementById('au-search').value || '').toLowerCase();
+      const cat = document.getElementById('au-cat').value;
+      const filtered = logs.filter(l => {
+        if (cat && (l.category || 'general') !== cat) return false;
+        return `${l.action} ${l.actor_email} ${l.actor_uid} ${l.target_uid} ${JSON.stringify(l.details || {})}`.toLowerCase().includes(q);
+      });
+      document.getElementById('au-tbody').innerHTML = filtered.map(l => `
+        <tr>
+          <td class="text-xs text-muted">${E.formatDateTime(l.created_at)}</td>
+          <td><strong>${E.escapeHtml(l.action)}</strong></td>
+          <td><span class="badge badge-gray">${E.escapeHtml(l.category || 'general')}</span></td>
+          <td class="text-xs">${E.escapeHtml(l.actor_email || l.actor_uid)}<div class="text-muted">${E.escapeHtml(l.actor_role || '')}</div></td>
+          <td class="mono text-xs">${E.escapeHtml(typeof l.details === 'string' ? l.details : JSON.stringify(l.details || {}))}</td>
+        </tr>`).join('') || `<tr><td colspan="5">${E.renderEmptyState('No matching audit logs', 'Audit entries are append-only and cannot be edited or deleted.')}</td></tr>`;
+    };
+    draw();
+    document.getElementById('au-search').oninput = draw;
+    document.getElementById('au-cat').onchange = draw;
+    document.getElementById('au-csv').onclick = () => {
+      E.downloadCsv('edugm_audit_trail.csv', ['Timestamp', 'Action', 'Category', 'Actor', 'Role', 'Target UID', 'Details'],
+        logs.map(l => [E.formatDateTime(l.created_at), l.action, l.category || 'general', l.actor_email || l.actor_uid, l.actor_role || '', l.target_uid || '', JSON.stringify(l.details || {})]));
+    };
+  }
+
+  E.ownerViews = {
+    renderOwnerOverview,
+    renderOwnerApplications,
+    renderShareholding,
+    renderOwnerInvestments,
+    renderOwnerAgreements,
+    renderOwnerWithdrawals,
+    renderOwnerNotices,
+    renderOwnerMessages,
+    renderOwnerSecurity,
+    renderAuditTrail
+  };
+})(window);
