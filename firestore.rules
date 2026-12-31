@@ -9,10 +9,14 @@ service cloud.firestore {
     // EduGM Investor Management & Shareholder Governance Portal
     //
     // NOTE: High-impact governance mutations (Owner removal vote tally &
-    //       outcome declaration, Proposal tally & outcome declaration,
-    //       Board->Owner election tally & outcome declaration, role_applied
-    //       flips, and Owner role transfers) are reserved exclusively for
-    //       trusted server-side Admin SDK / Cloud Functions.
+    //       outcome declaration, Board->Owner election tally & outcome
+    //       declaration, role_applied flips, and Owner role transfers) are
+    //       reserved exclusively for trusted server-side Admin SDK / Cloud
+    //       Functions. Because the portal runs on static hosting without a
+    //       backend, only the Portal Owner may cancel gathering_support/open
+    //       proposals or finalize/declare outcomes on open proposals (with
+    //       immutable votes/{uid} readable by active shareholders for audit).
+    //       Owner or creator may also cancel draft 'nominations' elections.
     //       Email-verified Auth tokens are required for self-registration,
     //       invitation redemption, application submission, and audit logs.
     //
@@ -27,9 +31,9 @@ service cloud.firestore {
     //   - agreements/{agrId}                (Immutable once signed; no Owner direct 'signed')
     //   - notices/{noticeId}                (Broadcast 'all'+[] or 'selected'+[>=1])
     //   - messages/{msgId}                  (1-to-1 private thread; matching sender_role)
-    //   - proposals/{propId}                (+ supports/{uid}, votes/{uid}; tallies Admin SDK only)
+    //   - proposals/{propId}                (+ supports/{uid}, votes/{uid}; Owner cancel/finalize, votes immutable)
     //   - removal_votes/{voteId}            (+ supports/{uid}, votes/{uid}; outcomes Admin SDK only)
-    //   - governance_elections/{elecId}     (+ votes/{uid}; outcomes Admin SDK only)
+    //   - governance_elections/{elecId}     (+ votes/{uid}; draft cancel allowed, outcomes Admin SDK only)
     //   - withdrawals/{wdId}                (Per-user & global freeze gates; repaid locked)
     //   - audit_logs/{logId}                (Append-only; created_at == request.time)
     //   - portal_settings/governance        (Only 'governance' doc; one-way share lock)
@@ -279,6 +283,10 @@ service cloud.firestore {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
     }
 
+    function sharePctMatches(val, expected) {
+      return val is number && expected is number && math.abs(val - expected) < 0.001;
+    }
+
     function hasValidVoteTallies(data) {
       return data.supporting_share_pct is number &&
         data.supporting_share_pct >= 0 && data.supporting_share_pct <= 100 &&
@@ -291,10 +299,11 @@ service cloud.firestore {
         data.abstain_share_pct is number && data.abstain_share_pct >= 0 && data.abstain_share_pct <= 100 &&
         data.total_voted_share_pct is number && data.total_voted_share_pct >= 0 && data.total_voted_share_pct <= 100 &&
         (data.yes_share_pct + data.no_share_pct + data.abstain_share_pct) <= 100.01 &&
-        data.total_voted_share_pct >= (data.yes_share_pct + data.no_share_pct + data.abstain_share_pct) - 0.01;
+        math.abs(data.total_voted_share_pct - (data.yes_share_pct + data.no_share_pct + data.abstain_share_pct)) < 0.01;
     }
 
     function isValidSelfSupportUpdate(supportDocPath) {
+      let prevAcc = (resource.data.get('accepted_uids', null) is list) ? resource.data.accepted_uids : [];
       return request.resource.data.supporter_uids.size() == resource.data.supporter_uids.size() + 1 &&
         request.resource.data.supporter_uids.hasAll(resource.data.supporter_uids) &&
         !(request.auth.uid in resource.data.supporter_uids) &&
@@ -305,12 +314,27 @@ service cloud.firestore {
           !('accepted_uids' in request.resource.data.diff(resource.data).affectedKeys()) ||
           (
             request.resource.data.accepted_uids is list &&
-            request.resource.data.accepted_uids.hasAll(resource.data.get('accepted_uids', [])) &&
-            request.resource.data.accepted_uids.size() <= resource.data.get('accepted_uids', []).size() + 1 &&
+            request.resource.data.accepted_uids.hasAll(prevAcc) &&
+            request.resource.data.accepted_uids.size() <= prevAcc.size() + 1 &&
             request.auth.uid in request.resource.data.accepted_uids
           )
         ) &&
         existsAfter(supportDocPath);
+    }
+
+    function isValidAppendedCandidate(newCandidates, oldCandidates, minSharePct) {
+      let cand = newCandidates[oldCandidates.size()];
+      return newCandidates.size() == oldCandidates.size() + 1 &&
+        newCandidates.hasAll(oldCandidates) &&
+        cand is map &&
+        cand.keys().hasAll(['uid', 'display_name', 'share_percentage', 'nominated_by']) &&
+        cand.keys().hasOnly(['uid', 'display_name', 'share_percentage', 'nominated_by']) &&
+        isValidDocId(cand.uid) &&
+        validStringLength(cand.display_name, 1, 120) &&
+        cand.nominated_by == request.auth.uid &&
+        exists(userDocPath(cand.uid)) &&
+        sharePctMatches(cand.share_percentage, get(userDocPath(cand.uid)).data.get('share_percentage', 0)) &&
+        cand.share_percentage >= minSharePct;
     }
 
     function isFieldNonReduced(field) {
@@ -329,7 +353,8 @@ service cloud.firestore {
           'PROPOSAL_CREATED', 'PROPOSAL_SUPPORTED', 'PROPOSAL_VOTE_CAST',
           'SHAREHOLDERS_INVITED_TO_VOTE', 'REMOVAL_MOTION_SUPPORTED',
           'REMOVAL_VOTE_CAST', 'ELECTION_CREATED', 'ELECTION_OPENED',
-          'ELECTION_VOTE_CAST'
+          'ELECTION_VOTE_CAST', 'CANDIDATE_NOMINATED', 'ELECTION_CANCELLED',
+          'OWNER_REMOVAL_MOTION_FILED', 'INVESTOR_REMOVAL_MOTION_FILED'
         ];
     }
 
@@ -699,7 +724,7 @@ service cloud.firestore {
         data.keys().hasOnly(['uid', 'display_name', 'share_pct', 'accepted', 'message', 'accepted_at', 'created_at']) &&
         data.uid == uid &&
         isValidOptionalString(data, 'display_name', 0, 120) &&
-        (!('share_pct' in data) || data.share_pct == null || (data.share_pct is number && data.share_pct == getUserSharePct())) &&
+        (!('share_pct' in data) || data.share_pct == null || (data.share_pct is number && data.share_pct >= 0 && data.share_pct <= 100 && sharePctMatches(data.share_pct, getUserSharePct()))) &&
         isValidOptionalBool(data, 'accepted') &&
         isValidOptionalString(data, 'message', 0, 500) &&
         (!('accepted_at' in data) || data.accepted_at == request.time) &&
@@ -712,7 +737,7 @@ service cloud.firestore {
         data.uid == uid &&
         data.choice in ['yes', 'no', 'abstain'] &&
         data.share_pct is number && data.share_pct >= 0 && data.share_pct <= 100 &&
-        data.share_pct == getUserSharePct() &&
+        sharePctMatches(data.share_pct, getUserSharePct()) &&
         isValidOptionalString(data, 'voter_name', 0, 120) &&
         isValidOptionalString(data, 'comment', 0, 1000) &&
         (!('voted_at' in data) || data.voted_at == request.time) &&
@@ -810,7 +835,7 @@ service cloud.firestore {
         data.uid == uid &&
         isValidDocId(data.candidate_uid) &&
         isValidOptionalString(data, 'candidate_name', 0, 120) &&
-        (!('share_pct' in data) || data.share_pct == null || (data.share_pct is number && data.share_pct == getUserSharePct())) &&
+        (!('share_pct' in data) || data.share_pct == null || (data.share_pct is number && data.share_pct >= 0 && data.share_pct <= 100 && sharePctMatches(data.share_pct, getUserSharePct()))) &&
         isValidOptionalString(data, 'voter_name', 0, 120) &&
         (!('voted_at' in data) || data.voted_at == request.time) &&
         (!('created_at' in data) || data.created_at == request.time);
@@ -994,7 +1019,10 @@ service cloud.firestore {
                   (
                     !isOwnerShareLocked() &&
                     existsAfter(govSettingsPath()) &&
-                    getAfter(govSettingsPath()).data.get('owner_share_initial_locked', false) == true
+                    getAfter(govSettingsPath()).data.get('owner_share_initial_locked', false) == true &&
+                    sharePctMatches(request.resource.data.share_percentage, getAfter(govSettingsPath()).data.get('owner_default_share_pct', 60)) &&
+                    getAfter(govSettingsPath()).data.get('investor_pool_max_pct', 40) is number &&
+                    (getAfter(govSettingsPath()).data.get('owner_default_share_pct', 60) + getAfter(govSettingsPath()).data.get('investor_pool_max_pct', 40)) <= 100.0001
                   )
                 )
               )
@@ -1048,7 +1076,8 @@ service cloud.firestore {
           (
             (request.resource.data.role in ['board_member', 'investor', 'applicant', 'suspended'] &&
               request.resource.data.share_percentage <= getGovSetting('investor_pool_max_pct', 40)) ||
-            (isOwner(uid) && request.resource.data.role == 'owner')
+            (isOwner(uid) && request.resource.data.role == 'owner' &&
+              sharePctMatches(request.resource.data.share_percentage, getUserSharePct()))
           )) ||
         (isOwner(uid) &&
           isInitialOwnerBootstrap() &&
@@ -1084,7 +1113,10 @@ service cloud.firestore {
                   (
                     !isOwnerShareLocked() &&
                     existsAfter(govSettingsPath()) &&
-                    getAfter(govSettingsPath()).data.get('owner_share_initial_locked', false) == true
+                    getAfter(govSettingsPath()).data.get('owner_share_initial_locked', false) == true &&
+                    sharePctMatches(request.resource.data.share_percentage, getAfter(govSettingsPath()).data.get('owner_default_share_pct', 60)) &&
+                    getAfter(govSettingsPath()).data.get('investor_pool_max_pct', 40) is number &&
+                    (getAfter(govSettingsPath()).data.get('owner_default_share_pct', 60) + getAfter(govSettingsPath()).data.get('investor_pool_max_pct', 40)) <= 100.0001
                   )
                 )
               )
@@ -1196,6 +1228,8 @@ service cloud.firestore {
         request.resource.data.proposed_amount_inr > 0 &&
         request.resource.data.category in ['Equity', 'Loan', 'Donation'] &&
         request.auth.token.email.lower() == request.resource.data.email.lower() &&
+        (!('email_verified_on_submit' in request.resource.data) ||
+          request.resource.data.email_verified_on_submit == request.auth.token.get('email_verified', false)) &&
         'invite_token' in request.resource.data &&
         isValidDocId(request.resource.data.invite_token) &&
         exists(/databases/$(database)/documents/invitations/$(request.resource.data.invite_token)) &&
@@ -1329,6 +1363,9 @@ service cloud.firestore {
 
       allow create: if isPortalOwner() &&
         isValidAgreement(request.resource.data) &&
+        (request.resource.data.investor_uid == 'TEMPLATE' ||
+          (isValidDocId(request.resource.data.investor_uid) &&
+           exists(userDocPath(request.resource.data.investor_uid)))) &&
         request.resource.data.uploaded_by == request.auth.uid &&
         request.resource.data.fast_sign_status == 'pending' &&
         isUnsetOrNull(request.resource.data, 'signed_at') &&
@@ -1405,6 +1442,8 @@ service cloud.firestore {
 
       allow create: if isAccountActive() &&
         isValidMessage(request.resource.data) &&
+        isValidDocId(request.resource.data.investor_uid) &&
+        exists(userDocPath(request.resource.data.investor_uid)) &&
         request.resource.data.sender_uid == request.auth.uid &&
         request.resource.data.sender_role == getUserRole() &&
         (
@@ -1422,7 +1461,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // proposals/{propId}: Tallies & terminal outcomes are Admin SDK / Cloud Functions only.
+    // proposals/{propId}: Creator/Owner invites & atomic co-sponsor support; Portal Owner cancel/finalize (votes/{uid} immutable & verifiable).
     match /proposals/{propId} {
       allow read: if isActiveShareholder();
 
@@ -1435,7 +1474,7 @@ service cloud.firestore {
         request.resource.data.majority_threshold_pct >= getGovSetting('majority_threshold_pct', 50) &&
         request.resource.data.status in ['gathering_support', 'open'] &&
         (request.resource.data.status != 'open' ||
-          getUserSharePct() >= request.resource.data.support_threshold_pct) &&
+          getUserSharePct() + 0.0001 >= request.resource.data.support_threshold_pct) &&
         (request.resource.data.supporter_uids.size() == 0
           ? request.resource.data.supporting_share_pct == 0
           : (request.resource.data.supporter_uids.size() == 1 &&
@@ -1455,26 +1494,64 @@ service cloud.firestore {
         areImmutableFieldsUnchanged([
           'title', 'description', 'category', 'created_by', 'creator_name',
           'creator_share_pct', 'support_threshold_pct', 'majority_threshold_pct',
-          'starts_at', 'ends_at', 'yes_share_pct', 'no_share_pct',
-          'abstain_share_pct', 'total_voted_share_pct',
-          'result_summary', 'declared_at', 'created_at'
+          'starts_at', 'ends_at', 'created_at'
         ]) &&
         (
           // Append-only invites restricted to creator or Portal Owner
           (resource.data.status in ['gathering_support', 'open'] &&
             (isPortalOwner() || resource.data.created_by == request.auth.uid) &&
+            areImmutableFieldsUnchanged([
+              'yes_share_pct', 'no_share_pct', 'abstain_share_pct',
+              'total_voted_share_pct', 'result_summary', 'declared_at'
+            ]) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invited_uids', 'updated_at']) &&
-            request.resource.data.get('invited_uids', []).hasAll(resource.data.get('invited_uids', []))) ||
+            (resource.data.get('invited_uids', null) is list
+              ? (request.resource.data.get('invited_uids', null) is list &&
+                 request.resource.data.invited_uids.hasAll(resource.data.invited_uids))
+              : true)) ||
           // Atomic self co-sponsorship during gathering_support (can open when threshold met)
           (resource.data.status == 'gathering_support' &&
             canUserVote() &&
+            areImmutableFieldsUnchanged([
+              'yes_share_pct', 'no_share_pct', 'abstain_share_pct',
+              'total_voted_share_pct', 'result_summary', 'declared_at'
+            ]) &&
             request.resource.data.status in ['gathering_support', 'open'] &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'supporting_share_pct', 'supporter_uids', 'accepted_uids', 'status', 'updated_at'
             ]) &&
             (request.resource.data.status != 'open' ||
-              request.resource.data.supporting_share_pct >= resource.data.support_threshold_pct) &&
-            isValidSelfSupportUpdate(/databases/$(database)/documents/proposals/$(propId)/supports/$(request.auth.uid)))
+              request.resource.data.supporting_share_pct + 0.0001 >= resource.data.support_threshold_pct) &&
+            isValidSelfSupportUpdate(/databases/$(database)/documents/proposals/$(propId)/supports/$(request.auth.uid))) ||
+          // Portal Owner cancel before outcome is declared
+          (isPortalOwner() &&
+            resource.data.status in ['gathering_support', 'open'] &&
+            request.resource.data.status == 'cancelled' &&
+            areImmutableFieldsUnchanged([
+              'yes_share_pct', 'no_share_pct', 'abstain_share_pct',
+              'total_voted_share_pct', 'declared_at'
+            ]) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'result_summary', 'updated_at'
+            ]) &&
+            'updated_at' in request.resource.data &&
+            request.resource.data.updated_at == request.time) ||
+          // Portal Owner finalize/declare outcome (proposals only; votes/{uid} remain immutable & verifiable)
+          (isPortalOwner() &&
+            resource.data.status == 'open' &&
+            request.resource.data.status in ['passed', 'rejected', 'expired'] &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'yes_share_pct', 'no_share_pct', 'abstain_share_pct',
+              'total_voted_share_pct', 'result_summary', 'declared_at', 'updated_at'
+            ]) &&
+            'declared_at' in request.resource.data &&
+            request.resource.data.declared_at == request.time &&
+            'updated_at' in request.resource.data &&
+            request.resource.data.updated_at == request.time &&
+            (request.resource.data.status != 'passed' ||
+              (request.resource.data.yes_share_pct > request.resource.data.no_share_pct &&
+               request.resource.data.yes_share_pct > 0)) &&
+            (request.resource.data.status != 'expired' || request.time >= resource.data.ends_at))
         );
 
       allow delete: if false;
@@ -1486,7 +1563,8 @@ service cloud.firestore {
           isOwner(uid) &&
           isValidSupportDoc(request.resource.data, uid) &&
           existsAfter(/databases/$(database)/documents/proposals/$(propId)) &&
-          getAfter(/databases/$(database)/documents/proposals/$(propId)).data.status in ['gathering_support', 'open'];
+          getAfter(/databases/$(database)/documents/proposals/$(propId)).data.status in ['gathering_support', 'open'] &&
+          request.auth.uid in getAfter(/databases/$(database)/documents/proposals/$(propId)).data.supporter_uids;
         allow update, delete: if false;
       }
 
@@ -1524,14 +1602,15 @@ service cloud.firestore {
         ) &&
         'target_share_pct' in request.resource.data &&
         request.resource.data.target_share_pct is number &&
-        request.resource.data.target_share_pct == (
+        sharePctMatches(
+          request.resource.data.target_share_pct,
           get(userDocPath(request.resource.data.target_uid)).data.get('share_percentage', 0) is number
             ? get(userDocPath(request.resource.data.target_uid)).data.get('share_percentage', 0)
             : 0
         ) &&
         request.resource.data.status in ['gathering_support', 'open'] &&
         (request.resource.data.status != 'open' ||
-          getUserSharePct() >= request.resource.data.support_threshold_pct) &&
+          getUserSharePct() + 0.0001 >= request.resource.data.support_threshold_pct) &&
         (request.resource.data.supporter_uids.size() == 0
           ? request.resource.data.supporting_share_pct == 0
           : (request.resource.data.supporter_uids.size() == 1 &&
@@ -1560,7 +1639,10 @@ service cloud.firestore {
           (resource.data.status in ['gathering_support', 'open'] &&
             (isPortalOwner() || resource.data.created_by == request.auth.uid) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invited_uids', 'updated_at']) &&
-            request.resource.data.get('invited_uids', []).hasAll(resource.data.get('invited_uids', []))) ||
+            (resource.data.get('invited_uids', null) is list
+              ? (request.resource.data.get('invited_uids', null) is list &&
+                 request.resource.data.invited_uids.hasAll(resource.data.invited_uids))
+              : true)) ||
           (resource.data.status == 'gathering_support' &&
             canUserVote() &&
             request.resource.data.status in ['gathering_support', 'open'] &&
@@ -1568,7 +1650,7 @@ service cloud.firestore {
               'supporting_share_pct', 'supporter_uids', 'accepted_uids', 'status', 'updated_at'
             ]) &&
             (request.resource.data.status != 'open' ||
-              request.resource.data.supporting_share_pct >= resource.data.support_threshold_pct) &&
+              request.resource.data.supporting_share_pct + 0.0001 >= resource.data.support_threshold_pct) &&
             isValidSelfSupportUpdate(/databases/$(database)/documents/removal_votes/$(voteId)/supports/$(request.auth.uid)))
         );
 
@@ -1581,7 +1663,8 @@ service cloud.firestore {
           isOwner(uid) &&
           isValidSupportDoc(request.resource.data, uid) &&
           existsAfter(/databases/$(database)/documents/removal_votes/$(voteId)) &&
-          getAfter(/databases/$(database)/documents/removal_votes/$(voteId)).data.status in ['gathering_support', 'open'];
+          getAfter(/databases/$(database)/documents/removal_votes/$(voteId)).data.status in ['gathering_support', 'open'] &&
+          request.auth.uid in getAfter(/databases/$(database)/documents/removal_votes/$(voteId)).data.supporter_uids;
         allow update, delete: if false;
       }
 
@@ -1599,7 +1682,7 @@ service cloud.firestore {
       }
     }
 
-    // governance_elections/{elecId}: Starts 'nominations' only; outcomes & role_applied are Admin SDK only.
+    // governance_elections/{elecId}: Starts 'nominations' only; draft cancel by Owner/creator; outcomes & role_applied are Admin SDK only.
     match /governance_elections/{elecId} {
       allow read: if isActiveShareholder();
 
@@ -1612,6 +1695,8 @@ service cloud.firestore {
         request.resource.data.min_candidate_share_pct >= getGovSetting('owner_candidate_min_share_pct', 25) &&
         request.resource.data.majority_threshold_pct >= getGovSetting('majority_threshold_pct', 50) &&
         request.resource.data.status == 'nominations' &&
+        request.resource.data.candidates.size() == 0 &&
+        request.resource.data.ends_at > request.time &&
         request.resource.data.total_voted_share_pct == 0 &&
         isUnsetOrFalse(request.resource.data, 'role_applied') &&
         isUnsetOrNull(request.resource.data, 'winner_uid') &&
@@ -1624,13 +1709,22 @@ service cloud.firestore {
         isValidElection(request.resource.data) &&
         resource.data.status == 'nominations' &&
         (
-          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['candidates', 'updated_at']) &&
+          (canUserVote() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['candidates', 'updated_at']) &&
+            'updated_at' in request.resource.data &&
+            request.resource.data.updated_at == request.time &&
             request.resource.data.candidates.size() == resource.data.candidates.size() + 1 &&
-            request.resource.data.candidates.hasAll(resource.data.candidates)) ||
+            isValidAppendedCandidate(request.resource.data.candidates, resource.data.candidates, resource.data.min_candidate_share_pct)) ||
           (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updated_at']) &&
             request.resource.data.status == 'open' &&
             resource.data.candidates.size() >= 1 &&
-            (isPortalOwner() || resource.data.created_by == request.auth.uid))
+            (isPortalOwner() || resource.data.created_by == request.auth.uid)) ||
+          // Narrow cancel for draft nominations only (open elections cannot be cancelled)
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'result_summary', 'updated_at']) &&
+            request.resource.data.status == 'cancelled' &&
+            (isPortalOwner() || resource.data.created_by == request.auth.uid) &&
+            'updated_at' in request.resource.data &&
+            request.resource.data.updated_at == request.time)
         );
 
       allow delete: if false;
@@ -1734,7 +1828,7 @@ service cloud.firestore {
           isPortalOwner() ||
           isUnsetOrEmpty(request.resource.data, 'target_uid') ||
           request.resource.data.target_uid == request.auth.uid ||
-          isSafeNonOwnerAuditAction()
+          (isActiveShareholder() && isSafeNonOwnerAuditAction())
         );
 
       allow update, delete: if false;

@@ -16,7 +16,7 @@
       db.collection('notices').where('target_scope', '==', 'all').get(),
       db.collection('notices').where('target_uids', 'array-contains', uid).get(),
       db.collection('withdrawals').where('investor_uid', '==', uid).get(),
-      db.collection('proposals').where('status', '==', 'open').get()
+      db.collection('proposals').where('status', '==', 'open').get().catch(() => ({ size: 0 }))
     ]);
 
     const invs = invSnap.docs.map(d => d.data());
@@ -78,11 +78,11 @@
           <p class="text-xs text-muted mb-2">You may update your contact details. Role, shareholding, and permissions are controlled exclusively by governance &amp; Owner verification.</p>
           <form id="inv-profile-form" class="flex flex-col gap-2">
             <div class="form-group"><label>Email (Login ID)</label><input class="form-control" value="${E.escapeHtml(u.email || '')}" disabled /></div>
-            <div class="form-group"><label>Full Name</label><input id="ip-name" class="form-control" value="${E.escapeHtml(p.full_name || p.display_name || '')}" required /></div>
-            <div class="form-group"><label>Mobile Number</label><input id="ip-mobile" class="form-control" value="${E.escapeHtml(p.mobile || '')}" /></div>
-            <div class="form-group"><label>Occupation</label><input id="ip-occ" class="form-control" value="${E.escapeHtml(p.occupation || '')}" /></div>
-            <div class="form-group"><label>Organisation</label><input id="ip-org" class="form-control" value="${E.escapeHtml(p.organisation || '')}" /></div>
-            <div class="form-group"><label>Address</label><textarea id="ip-addr" class="form-control" rows="2">${E.escapeHtml(p.address || '')}</textarea></div>
+            <div class="form-group"><label>Full Name</label><input id="ip-name" class="form-control" maxlength="120" value="${E.escapeHtml(p.full_name || p.display_name || '')}" required /></div>
+            <div class="form-group"><label>Mobile Number</label><input id="ip-mobile" class="form-control" maxlength="30" value="${E.escapeHtml(p.mobile || '')}" /></div>
+            <div class="form-group"><label>Occupation</label><input id="ip-occ" class="form-control" maxlength="120" value="${E.escapeHtml(p.occupation || '')}" /></div>
+            <div class="form-group"><label>Organisation</label><input id="ip-org" class="form-control" maxlength="200" value="${E.escapeHtml(p.organisation || '')}" /></div>
+            <div class="form-group"><label>Address</label><textarea id="ip-addr" class="form-control" rows="2" maxlength="500">${E.escapeHtml(p.address || '')}</textarea></div>
             <div class="flex justify-between items-center mt-2">
               <button type="button" id="ip-reset-pw" class="btn btn-secondary btn-sm">Send Password Reset Email</button>
               <button type="submit" class="btn btn-primary btn-sm">Save Profile</button>
@@ -115,20 +115,31 @@
 
     document.getElementById('inv-profile-form').onsubmit = async (e) => {
       e.preventDefault();
-      const name = document.getElementById('ip-name').value.trim();
-      await E.ctx.db.collection('users').doc(u.uid).update({
-        full_name: name,
-        display_name: name,
-        mobile: document.getElementById('ip-mobile').value.trim(),
-        occupation: document.getElementById('ip-occ').value.trim(),
-        organisation: document.getElementById('ip-org').value.trim(),
-        address: document.getElementById('ip-addr').value.trim(),
-        updated_at: firebase.firestore.FieldValue.serverTimestamp()
-      });
-      await E.ctx.db.collection('shareholders_public').doc(u.uid).update({ display_name: name, updated_at: firebase.firestore.FieldValue.serverTimestamp() }).catch(() => {});
-      E.ctx.profile.full_name = name;
-      await E.logAudit('PROFILE_UPDATED', 'account', u.uid, {});
-      E.showToast('Profile saved.', 'success');
+      try {
+        const patch = {
+          full_name: document.getElementById('ip-name').value.trim().slice(0, 120),
+          display_name: document.getElementById('ip-name').value.trim().slice(0, 120),
+          mobile: document.getElementById('ip-mobile').value.trim().slice(0, 30),
+          occupation: document.getElementById('ip-occ').value.trim().slice(0, 120),
+          organisation: document.getElementById('ip-org').value.trim().slice(0, 200),
+          address: document.getElementById('ip-addr').value.trim().slice(0, 500),
+          updated_at: firebase.firestore.FieldValue.serverTimestamp()
+        };
+        await E.ctx.db.collection('users').doc(u.uid).update(patch);
+        await E.ctx.db.collection('shareholders_public').doc(u.uid).update({ display_name: patch.display_name, updated_at: firebase.firestore.FieldValue.serverTimestamp() }).catch(() => {});
+        Object.assign(E.ctx.profile, {
+          full_name: patch.full_name,
+          display_name: patch.display_name,
+          mobile: patch.mobile,
+          occupation: patch.occupation,
+          organisation: patch.organisation,
+          address: patch.address
+        });
+        await E.logAudit('PROFILE_UPDATED', 'account', u.uid, {});
+        E.showToast('Profile saved.', 'success');
+      } catch (err) {
+        E.showToast(E.formatDbError(err, 'save-profile'), 'error');
+      }
     };
 
     document.getElementById('ip-reset-pw').onclick = async () => {
@@ -293,16 +304,21 @@
     `, 'narrow');
     document.getElementById('rej-agr-form').onsubmit = async (e) => {
       e.preventDefault();
-      const reason = document.getElementById('ra-reason').value.trim();
-      await E.ctx.db.collection('agreements').doc(agr.id).update({
-        fast_sign_status: 'rejected',
-        rejection_reason: reason,
-        updated_at: firebase.firestore.FieldValue.serverTimestamp()
-      });
-      await E.logAudit('AGREEMENT_DECLINED', 'agreements', E.ctx.user.uid, { agreement_id: agr.id, reason });
-      E.closeModal();
-      E.showToast('Agreement declined and Owner notified in audit log.', 'success');
-      await renderInvestorAgreements(body);
+      try {
+        const reason = document.getElementById('ra-reason').value.trim().slice(0, 1000);
+        if (reason.length < 5) throw new Error('Reason must be at least 5 characters.');
+        await E.ctx.db.collection('agreements').doc(agr.id).update({
+          fast_sign_status: 'rejected',
+          rejection_reason: reason,
+          updated_at: firebase.firestore.FieldValue.serverTimestamp()
+        });
+        await E.logAudit('AGREEMENT_DECLINED', 'agreements', E.ctx.user.uid, { agreement_id: agr.id, reason });
+        E.closeModal();
+        E.showToast('Agreement declined and Owner notified in audit log.', 'success');
+        await renderInvestorAgreements(body);
+      } catch (err) {
+        E.showToast(E.formatDbError(err, 'decline-agreement'), 'error');
+      }
     };
   }
 
@@ -376,20 +392,24 @@
 
     document.getElementById('inv-msg-form').onsubmit = async (e) => {
       e.preventDefault();
-      const text = document.getElementById('inv-msg-input').value.trim();
+      const text = document.getElementById('inv-msg-input').value.trim().slice(0, 5000);
       if (!text) return;
-      await db.collection('messages').add({
-        investor_uid: uid,
-        sender_uid: uid,
-        sender_name: E.ctx.profile.full_name || E.ctx.user.email,
-        sender_role: E.ctx.profile.role || 'investor',
-        body: text,
-        read_by_owner: false,
-        read_by_investor: true,
-        created_at: firebase.firestore.FieldValue.serverTimestamp()
-      });
-      await E.logAudit('PRIVATE_MESSAGE_SENT', 'messages', uid, {});
-      await renderInvestorMessages(body);
+      try {
+        await db.collection('messages').add({
+          investor_uid: uid,
+          sender_uid: uid,
+          sender_name: String(E.ctx.profile.full_name || E.ctx.user.email || 'Shareholder').slice(0, 120),
+          sender_role: E.ctx.profile.role || 'investor',
+          body: text,
+          read_by_owner: false,
+          read_by_investor: true,
+          created_at: firebase.firestore.FieldValue.serverTimestamp()
+        });
+        await E.logAudit('PRIVATE_MESSAGE_SENT', 'messages', uid, {});
+        await renderInvestorMessages(body);
+      } catch (err) {
+        E.showToast(E.formatDbError(err, 'send-message'), 'error');
+      }
     };
   }
 
@@ -457,8 +477,8 @@
             </div>
             <div id="wf-rule-box" class="alert alert-blue text-xs">${E.escapeHtml(rules.Equity || '')}</div>
             <div class="form-group"><label>Requested Amount (INR) *</label><input id="wf-amt" type="number" min="1" step="0.01" class="form-control" required /></div>
-            <div class="form-group"><label>Bank / UPI Settlement Details</label><input id="wf-bank" class="form-control" placeholder="Account holder, bank/IFSC or UPI ID" /></div>
-            <div class="form-group"><label>Reason / Justification *</label><textarea id="wf-reason" class="form-control" rows="3" required minlength="5"></textarea></div>
+            <div class="form-group"><label>Bank / UPI Settlement Details</label><input id="wf-bank" class="form-control" maxlength="500" placeholder="Account holder, bank/IFSC or UPI ID" /></div>
+            <div class="form-group"><label>Reason / Justification *</label><textarea id="wf-reason" class="form-control" rows="3" required minlength="5" maxlength="2000"></textarea></div>
             <label class="flex items-start gap-2 text-xs"><input id="wf-ack" type="checkbox" required style="margin-top:0.2rem;" /> I acknowledge that withdrawal eligibility follows my signed agreement and repayment is manually verified by the Owner.</label>
             <div class="flex justify-end gap-2 mt-2">
               <button type="button" class="btn btn-secondary" onclick="EduGM.closeModal()">Cancel</button>
@@ -470,22 +490,28 @@
         catSel.onchange = () => { document.getElementById('wf-rule-box').textContent = rules[catSel.value] || ''; };
         document.getElementById('wd-form').onsubmit = async (e) => {
           e.preventDefault();
-          await db.collection('withdrawals').add({
-            investor_uid: uid,
-            investor_name: p.full_name || p.display_name || E.ctx.user.email,
-            category: catSel.value,
-            amount_inr: Number(document.getElementById('wf-amt').value),
-            bank_or_upi_details: document.getElementById('wf-bank').value.trim(),
-            reason: document.getElementById('wf-reason').value.trim(),
-            agreement_acknowledged: true,
-            status: 'pending',
-            created_at: firebase.firestore.FieldValue.serverTimestamp(),
-            updated_at: firebase.firestore.FieldValue.serverTimestamp()
-          });
-          await E.logAudit('WITHDRAWAL_REQUESTED', 'withdrawals', uid, { category: catSel.value, amount_inr: Number(document.getElementById('wf-amt').value) });
-          E.closeModal();
-          E.showToast('Withdrawal request submitted for Owner review.', 'success');
-          await renderInvestorWithdrawals(body);
+          try {
+            const amt = Number(document.getElementById('wf-amt').value);
+            if (!amt || amt <= 0) throw new Error('Requested amount must be greater than zero.');
+            await db.collection('withdrawals').add({
+              investor_uid: uid,
+              investor_name: String(p.full_name || p.display_name || E.ctx.user.email || 'Investor').slice(0, 120),
+              category: catSel.value,
+              amount_inr: amt,
+              bank_or_upi_details: document.getElementById('wf-bank').value.trim().slice(0, 500),
+              reason: document.getElementById('wf-reason').value.trim().slice(0, 2000),
+              agreement_acknowledged: true,
+              status: 'pending',
+              created_at: firebase.firestore.FieldValue.serverTimestamp(),
+              updated_at: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            await E.logAudit('WITHDRAWAL_REQUESTED', 'withdrawals', uid, { category: catSel.value, amount_inr: amt });
+            E.closeModal();
+            E.showToast('Withdrawal request submitted for Owner review.', 'success');
+            await renderInvestorWithdrawals(body);
+          } catch (err) {
+            E.showToast(E.formatDbError(err, 'request-withdrawal'), 'error');
+          }
         };
       };
     }
@@ -496,21 +522,25 @@
         E.openModal('Provide Additional Information', `
           <div class="alert alert-amber mb-2 text-sm"><strong>Owner Request:</strong> ${E.escapeHtml(wd.owner_notes || 'Please clarify your request.')}</div>
           <form id="wd-resp-form" class="flex flex-col gap-2">
-            <textarea id="wr-text" class="form-control" rows="3" required></textarea>
+            <textarea id="wr-text" class="form-control" rows="3" required maxlength="2000"></textarea>
             <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Send Response</button></div>
           </form>
         `, 'narrow');
         document.getElementById('wd-resp-form').onsubmit = async (e) => {
           e.preventDefault();
-          await db.collection('withdrawals').doc(wd.id).update({
-            applicant_response: document.getElementById('wr-text').value.trim(),
-            status: 'pending',
-            updated_at: firebase.firestore.FieldValue.serverTimestamp()
-          });
-          await E.logAudit('WITHDRAWAL_INFO_SUBMITTED', 'withdrawals', uid, { withdrawal_id: wd.id });
-          E.closeModal();
-          E.showToast('Information sent back to Owner.', 'success');
-          await renderInvestorWithdrawals(body);
+          try {
+            await db.collection('withdrawals').doc(wd.id).update({
+              applicant_response: document.getElementById('wr-text').value.trim().slice(0, 2000),
+              status: 'pending',
+              updated_at: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            await E.logAudit('WITHDRAWAL_INFO_SUBMITTED', 'withdrawals', uid, { withdrawal_id: wd.id });
+            E.closeModal();
+            E.showToast('Information sent back to Owner.', 'success');
+            await renderInvestorWithdrawals(body);
+          } catch (err) {
+            E.showToast(E.formatDbError(err, 'withdrawal-response'), 'error');
+          }
         };
       };
     });
@@ -558,7 +588,7 @@
         ${app.status === 'Additional Information Required' ? `
           <div class="alert alert-amber mt-3"><div><strong>Owner Requested Additional Information:</strong><br>${E.escapeHtml(app.info_request_message || 'Please provide additional details below.')}</div></div>
           <form id="app-resubmit-form" class="mt-2 flex flex-col gap-2">
-            <div class="form-group"><label>Your Response *</label><textarea id="ar-text" class="form-control" rows="3" required></textarea></div>
+            <div class="form-group"><label>Your Response *</label><textarea id="ar-text" class="form-control" rows="3" required maxlength="4000"></textarea></div>
             <div class="form-group"><label>Supporting Document (optional PDF/Image)</label><input id="ar-file" type="file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.webp" /></div>
             <div class="flex justify-end"><button type="submit" class="btn btn-primary">Resubmit Information</button></div>
           </form>
@@ -592,23 +622,27 @@
     if (resubForm) {
       resubForm.onsubmit = async (e) => {
         e.preventDefault();
-        let docUrl = app.document_url || '';
-        let docName = app.document_name || '';
-        const file = document.getElementById('ar-file').files[0];
-        if (file) {
-          const up = await E.uploadFile(`applications/${uid}`, file);
-          docUrl = up.url; docName = up.name;
+        try {
+          let docUrl = app.document_url || '';
+          let docName = app.document_name || '';
+          const file = document.getElementById('ar-file').files[0];
+          if (file) {
+            const up = await E.uploadFile(`applications/${uid}`, file);
+            docUrl = up.url; docName = up.name;
+          }
+          await db.collection('applications').doc(app.id).update({
+            applicant_response: document.getElementById('ar-text').value.trim().slice(0, 4000),
+            document_url: docUrl,
+            document_name: String(docName || '').slice(0, 255),
+            status: 'Application Submitted',
+            updated_at: firebase.firestore.FieldValue.serverTimestamp()
+          });
+          await E.logAudit('APPLICATION_INFO_RESUBMITTED', 'applications', uid, { application_id: app.id });
+          E.showToast('Additional information submitted.', 'success');
+          await renderApplicantStatus(body);
+        } catch (err) {
+          E.showToast(E.formatDbError(err, 'resubmit-info'), 'error');
         }
-        await db.collection('applications').doc(app.id).update({
-          applicant_response: document.getElementById('ar-text').value.trim(),
-          document_url: docUrl,
-          document_name: docName,
-          status: 'Application Submitted',
-          updated_at: firebase.firestore.FieldValue.serverTimestamp()
-        });
-        await E.logAudit('APPLICATION_INFO_RESUBMITTED', 'applications', uid, { application_id: app.id });
-        E.showToast('Additional information submitted.', 'success');
-        await renderApplicantStatus(body);
       };
     }
   }

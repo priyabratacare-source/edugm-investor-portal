@@ -432,6 +432,20 @@
     return `<div class="alert alert-${type || 'blue'} mb-2">${message}</div>`;
   }
 
+  function formatDbError(err, step, context) {
+    const code = (err && err.code) || '';
+    const msg = (err && err.message) || String(err || 'Database error');
+    const prefix = step ? `[${step}] ` : '';
+    if (code === 'permission-denied') {
+      const ctxStr = context ? ` (${context})` : '';
+      return `${prefix}Permission denied: ${msg}${ctxStr}. If rules were recently updated, ensure the latest firestore.rules are published in Firebase Console.`;
+    }
+    if (code === 'failed-precondition') {
+      return `${prefix}Firestore precondition failed (index or state mismatch): ${msg}`;
+    }
+    return `${prefix}${msg}`;
+  }
+
   async function logAudit(action, category, targetUid, details) {
     if (!ctx.db || !ctx.user) return;
     try {
@@ -440,7 +454,7 @@
         category: category || 'general',
         actor_uid: ctx.user.uid,
         actor_email: ctx.user.email || '',
-        actor_role: (ctx.profile && ctx.profile.role) || 'unknown',
+        actor_role: (ctx.profile && ctx.profile.role) || null,
         target_uid: targetUid || null,
         details: details || {},
         created_at: firebase.firestore.FieldValue.serverTimestamp()
@@ -457,7 +471,14 @@
       throw new Error(`File exceeds maximum allowed size (${maxMb} MB).`);
     }
     const allowed = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
-    const mime = file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream');
+    const lowerName = (file.name || '').toLowerCase();
+    const mime = file.type || (
+      lowerName.endsWith('.pdf') ? 'application/pdf' :
+      lowerName.endsWith('.png') ? 'image/png' :
+      lowerName.endsWith('.webp') ? 'image/webp' :
+      (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) ? 'image/jpeg' :
+      'application/octet-stream'
+    );
     if (!allowed.includes(mime)) {
       throw new Error('Only PDF, PNG, JPG, and WebP files are allowed.');
     }
@@ -470,7 +491,7 @@
       const token = await ctx.user.getIdToken();
       const form = new FormData();
       form.append('folder', storagePath);
-      form.append('file', file, file.name);
+      form.append('file', new Blob([file], { type: mime }), file.name);
       const res = await fetch(supaCfg.functionUrl, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
@@ -684,6 +705,7 @@
     confirmAction,
     renderEmptyState,
     renderAlert,
+    formatDbError,
     logAudit,
     uploadFile,
     resolveDocumentUrl,

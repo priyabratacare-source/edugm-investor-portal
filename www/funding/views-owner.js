@@ -108,11 +108,13 @@
   async function renderOwnerApplications(body) {
     const db = E.ctx.db;
     const [appsSnap, invtSnap] = await Promise.all([
-      db.collection('applications').orderBy('created_at', 'desc').get(),
-      db.collection('invitations').orderBy('created_at', 'desc').get()
+      db.collection('applications').get(),
+      db.collection('invitations').get()
     ]);
-    const apps = appsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-    const invites = invtSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const apps = appsSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => E.toTimestampMs(b.created_at) - E.toTimestampMs(a.created_at));
+    const invites = invtSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => E.toTimestampMs(b.created_at) - E.toTimestampMs(a.created_at));
 
     body.innerHTML = `
       <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
@@ -244,32 +246,37 @@
     `);
     document.getElementById('inv-create-form').onsubmit = async (e) => {
       e.preventDefault();
-      const email = document.getElementById('ic-email').value.trim().toLowerCase();
-      const name = document.getElementById('ic-name').value.trim();
-      const notes = document.getElementById('ic-notes').value.trim();
-      const ref = await E.ctx.db.collection('invitations').add({
-        email, invited_name: name, role: 'investor', status: 'Invitation Sent',
-        invited_by: E.ctx.user.uid,
-        created_at: firebase.firestore.FieldValue.serverTimestamp()
-      });
-      if (notes) {
-        await E.ctx.db.collection('invitations_private').doc(ref.id).set({
-          invite_id: ref.id, notes, created_by: E.ctx.user.uid,
+      try {
+        const email = document.getElementById('ic-email').value.trim().toLowerCase();
+        const name = document.getElementById('ic-name').value.trim().slice(0, 120);
+        const notes = document.getElementById('ic-notes').value.trim().slice(0, 2000);
+        const ref = await E.ctx.db.collection('invitations').add({
+          email, invited_name: name, role: 'investor', status: 'Invitation Sent',
+          invited_by: E.ctx.user.uid,
+          expires_at: firebase.firestore.Timestamp.fromMillis(Date.now() + 14 * 86400000),
           created_at: firebase.firestore.FieldValue.serverTimestamp()
         });
+        if (notes) {
+          await E.ctx.db.collection('invitations_private').doc(ref.id).set({
+            invite_id: ref.id, notes, created_by: E.ctx.user.uid,
+            created_at: firebase.firestore.FieldValue.serverTimestamp()
+          });
+        }
+        await E.logAudit('INVITATION_SENT', 'applications', null, { email, invite_id: ref.id });
+        const link = `${window.location.origin}${window.location.pathname}?invite=${ref.id}`;
+        appSubtab = 'invitations';
+        await renderOwnerApplications(body);
+        E.openModal('Invitation Created', `
+          <p class="text-sm text-muted mb-2">Send this unique application link to <strong>${E.escapeHtml(email)}</strong>:</p>
+          <input class="form-control mono" id="new-inv-link" readonly value="${E.escapeHtml(link)}" onclick="this.select()" />
+          <div class="flex justify-end gap-2 mt-3">
+            <button type="button" class="btn btn-primary" onclick="navigator.clipboard.writeText(document.getElementById('new-inv-link').value); EduGM.showToast('Copied!', 'success');">Copy Link</button>
+            <button type="button" class="btn btn-secondary" onclick="EduGM.closeModal()">Done</button>
+          </div>
+        `, 'narrow');
+      } catch (err) {
+        E.showToast(E.formatDbError(err, 'create-invite'), 'error');
       }
-      await E.logAudit('INVITATION_SENT', 'applications', null, { email, invite_id: ref.id });
-      const link = `${window.location.origin}${window.location.pathname}?invite=${ref.id}`;
-      appSubtab = 'invitations';
-      await renderOwnerApplications(body);
-      E.openModal('Invitation Created', `
-        <p class="text-sm text-muted mb-2">Send this unique application link to <strong>${E.escapeHtml(email)}</strong>:</p>
-        <input class="form-control mono" id="new-inv-link" readonly value="${E.escapeHtml(link)}" onclick="this.select()" />
-        <div class="flex justify-end gap-2 mt-3">
-          <button type="button" class="btn btn-primary" onclick="navigator.clipboard.writeText(document.getElementById('new-inv-link').value); EduGM.showToast('Copied!', 'success');">Copy Link</button>
-          <button type="button" class="btn btn-secondary" onclick="EduGM.closeModal()">Done</button>
-        </div>
-      `, 'narrow');
     };
   }
 
@@ -469,7 +476,16 @@
             created_at: nowTs
           });
         }
+        if (!E.ctx.settings?.owner_share_initial_locked) {
+          batch2.set(db.collection('portal_settings').doc('governance'), {
+            owner_share_initial_locked: true,
+            owner_share_locked_at: nowTs,
+            owner_share_locked_by: E.ctx.user.uid,
+            updated_at: nowTs
+          }, { merge: true });
+        }
         await batch2.commit();
+        if (E.ctx.settings) E.ctx.settings.owner_share_initial_locked = true;
 
         await E.logAudit('INVESTOR_DIRECTLY_ADDED', 'applications', newUid, {
           category: cat, amount_inr: amt, equity_pct: eq, payment_ref: payRef, organisation: org
@@ -557,111 +573,211 @@ Reference: ${payRef}</textarea>
         <div class="form-group"><label>Internal Owner Investigation Notes</label><textarea id="oa-notes" class="form-control" rows="2">${E.escapeHtml(a.owner_notes || '')}</textarea></div>
 
         <div class="alert alert-blue text-xs">
-          <strong>Strict Activation Gate:</strong> Approving an application alone does <em>not</em> activate investor access. To activate, you must verify payment, enter a transaction reference, and click <strong>Verify &amp; Activate Investor Account</strong>.
+          <strong>Strict Activation Gate:</strong> Approving an application alone does <em>not</em> activate investor access. To activate, you must verify payment, enter a transaction reference, and click <strong>Confirm Payment &amp; Activate Investor</strong>.
         </div>
 
+        <div id="oa-error" class="alert alert-red hidden text-sm"></div>
         <div class="flex items-center justify-between flex-wrap gap-2 mt-2">
-          <button type="submit" class="btn btn-secondary">Save Investigation Update</button>
-          ${a.status !== 'Account Activated' ? `<button type="button" id="oa-activate-btn" class="btn btn-primary">Confirm Payment &amp; Activate Investor</button>` : `<span class="badge badge-green">Account Already Activated</span>`}
+          ${a.status !== 'Account Activated' ? `
+            <button type="submit" id="oa-save-btn" class="btn btn-secondary">Save Investigation Update</button>
+            <button type="button" id="oa-activate-btn" class="btn btn-primary">Confirm Payment &amp; Activate Investor</button>
+          ` : `<span class="badge badge-green">Account Already Activated (Locked Audit Record)</span>`}
         </div>
       </form>
     `, 'wide');
 
     const saveChanges = async (activateNow) => {
-      const status = activateNow ? 'Account Activated' : document.getElementById('oa-status').value;
-      const cat = document.getElementById('oa-cat').value;
-      const amt = Number(document.getElementById('oa-amt').value || 0);
-      const eq = cat === 'Equity' ? Number(document.getElementById('oa-eq').value || 0) : 0;
-      const payRef = document.getElementById('oa-ref').value.trim();
-      const payMethod = document.getElementById('oa-method').value.trim();
-      const payDate = document.getElementById('oa-date').value;
-      const verified = document.getElementById('oa-verified').checked;
-
-      if (cat === 'Equity' && eq > 0) {
-        const poolCheck = E.validateShareAllocation(summary.allocatedInvestorPct, 0, eq, summary.investorPoolMaxPct);
-        if (!poolCheck.ok) { E.showToast(poolCheck.error, 'error'); return; }
+      const errBox = document.getElementById('oa-error');
+      if (errBox) errBox.classList.add('hidden');
+      if (a.status === 'Account Activated') {
+        E.showToast('This application is already activated and permanently locked.', 'error');
+        return;
       }
-      if (activateNow) {
-        if (!a.applicant_uid) { E.showToast('Applicant has not created a tracking login UID yet.', 'error'); return; }
-        if (!verified || payRef.length < 3 || amt <= 0) {
-          E.showToast('Payment must be verified with a valid amount and transaction reference (min 3 characters) before activation.', 'error');
-          return;
+      const saveBtn = document.getElementById('oa-save-btn');
+      const actBtnEl = document.getElementById('oa-activate-btn');
+      if (saveBtn) saveBtn.disabled = true;
+      if (actBtnEl) actBtnEl.disabled = true;
+      let step = 'validate-inputs';
+
+      try {
+        const status = activateNow ? 'Account Activated' : document.getElementById('oa-status').value;
+        const cat = document.getElementById('oa-cat').value;
+        const amt = Number(document.getElementById('oa-amt').value || 0);
+        const eq = cat === 'Equity' ? Number(document.getElementById('oa-eq').value || 0) : 0;
+        const payRef = document.getElementById('oa-ref').value.trim().slice(0, 128);
+        const payMethod = document.getElementById('oa-method').value.trim().slice(0, 80);
+        const payDate = document.getElementById('oa-date').value;
+        const verified = document.getElementById('oa-verified').checked;
+
+        if (cat === 'Equity' && eq > 0) {
+          const poolCheck = E.validateShareAllocation(summary.allocatedInvestorPct, 0, eq, summary.investorPoolMaxPct);
+          if (!poolCheck.ok) throw new Error(poolCheck.error);
         }
-      }
+        if (activateNow) {
+          if (!a.applicant_uid) throw new Error('Applicant has not created a tracking login UID yet.');
+          if (!verified || payRef.length < 3 || amt <= 0) {
+            throw new Error('Payment must be verified with a valid amount and transaction reference (min 3 characters) before activation.');
+          }
+        }
 
-      const patch = {
-        status, approved_category: cat, approved_amount_inr: amt, assigned_equity_pct: eq,
-        payment_ref: payRef, payment_method: payMethod, payment_date: payDate,
-        payment_verified: verified,
-        info_request_message: document.getElementById('oa-info-msg').value.trim(),
-        owner_notes: document.getElementById('oa-notes').value.trim(),
-        updated_at: firebase.firestore.FieldValue.serverTimestamp()
-      };
-      if (verified && !a.verified_at) {
-        patch.verified_by = E.ctx.user.uid;
-        patch.verified_at = firebase.firestore.FieldValue.serverTimestamp();
-      }
-      if (activateNow) patch.activated_at = firebase.firestore.FieldValue.serverTimestamp();
-
-      await db.collection('applications').doc(appId).update(patch);
-
-      if (activateNow) {
-        await db.collection('users').doc(a.applicant_uid).set({
-          uid: a.applicant_uid, email: a.email, full_name: a.full_name, display_name: a.full_name,
-          mobile: a.mobile || '', address: a.address || '', occupation: a.occupation || '', organisation: a.organisation || '',
-          role: 'investor', account_status: 'active',
-          verified_investment_inr: amt, share_percentage: eq,
-          can_invest: true, can_withdraw: true, can_vote: true, can_create_proposals: true,
-          frozen_investments: false, frozen_withdrawals: false,
-          activated_at: firebase.firestore.FieldValue.serverTimestamp(),
-          updated_at: firebase.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
-
-        await db.collection('shareholders_public').doc(a.applicant_uid).set({
-          uid: a.applicant_uid, display_name: a.full_name, role: 'investor',
-          share_percentage: eq, account_status: 'active',
-          eligible_owner_candidate: eq >= Math.max(25, Number(E.ctx.settings?.owner_candidate_min_share_pct ?? 25)),
-          updated_at: firebase.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
-
-        await db.collection('investments').add({
-          investor_uid: a.applicant_uid, investor_name: a.full_name, category: cat,
-          entry_type: 'investment', amount_inr: amt, equity_pct: eq,
+        const nowTs = firebase.firestore.FieldValue.serverTimestamp();
+        const patch = {
+          status, approved_category: cat, approved_amount_inr: amt, assigned_equity_pct: eq,
           payment_ref: payRef, payment_method: payMethod, payment_date: payDate,
-          reason: `Verified onboarding investment (Application ${appId})`,
-          application_id: appId, status: 'Investment Verified',
-          verified_by: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
-        });
-
-        if (eq > 0) {
-          await db.collection('share_allocations').add({
-            target_uid: a.applicant_uid, target_name: a.full_name,
-            previous_share_pct: 0, new_share_pct: eq, delta_pct: eq,
-            change_type: 'equity_allocation',
-            reason: `Initial verified equity allocation from application ${appId} (Ref: ${payRef})`,
-            equity_funding_target_inr: summary.equityFundingTargetInr,
-            actor_uid: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
-          });
+          payment_verified: verified,
+          info_request_message: document.getElementById('oa-info-msg').value.trim().slice(0, 2000),
+          owner_notes: document.getElementById('oa-notes').value.trim().slice(0, 4000),
+          updated_at: nowTs
+        };
+        if (verified && !a.verified_at) {
+          patch.verified_by = E.ctx.user.uid;
+          patch.verified_at = nowTs;
         }
-        await E.logAudit('INVESTOR_ACCOUNT_ACTIVATED', 'applications', a.applicant_uid, { appId, category: cat, amount_inr: amt, equity_pct: eq, payment_ref: payRef });
-        E.closeModal();
-        E.showToast('Investor account activated! Share login instructions below.', 'success');
-        E.openModal('Investor Activated – Login Instructions', `
-          <div class="alert alert-green mb-2">Account activated for <strong>${E.escapeHtml(a.full_name)}</strong> (${E.escapeHtml(a.email)}).</div>
-          <p class="text-sm text-muted">Share these secure login instructions with the investor (do not send passwords via insecure channels):</p>
-          <textarea class="form-control mono mt-2" rows="6" readonly onclick="this.select()">EduGM Investor Portal – Account Activated
+        if (activateNow) {
+          patch.activated_at = nowTs;
+
+          // Step 1: Activate user & public directory first (omitting immutable uid/email on existing user docs).
+          step = 'activate-user-profile';
+          const userRef = db.collection('users').doc(a.applicant_uid);
+          const existingUser = await userRef.get();
+          const batch1 = db.batch();
+          const minCand = Math.max(25, Number(E.ctx.settings?.owner_candidate_min_share_pct ?? 25));
+
+          if (existingUser.exists) {
+            const ex = existingUser.data();
+            const safeShare = Math.max(eq, Number(ex.share_percentage || 0));
+            const safeInvested = Math.max(amt, Number(ex.verified_investment_inr || 0));
+            batch1.update(userRef, {
+              full_name: String(a.full_name || ex.full_name || '').slice(0, 120),
+              display_name: String(a.full_name || ex.display_name || '').slice(0, 120),
+              mobile: String(a.mobile || ex.mobile || '').slice(0, 30),
+              address: String(a.address || ex.address || '').slice(0, 500),
+              occupation: String(a.occupation || ex.occupation || '').slice(0, 120),
+              organisation: String(a.organisation || ex.organisation || '').slice(0, 200),
+              role: 'investor',
+              account_status: 'active',
+              verified_investment_inr: safeInvested,
+              share_percentage: safeShare,
+              can_invest: true, can_withdraw: true, can_vote: true, can_create_proposals: true,
+              frozen_investments: false, frozen_withdrawals: false,
+              activated_at: nowTs,
+              updated_at: nowTs
+            });
+            batch1.set(db.collection('shareholders_public').doc(a.applicant_uid), {
+              uid: a.applicant_uid,
+              display_name: String(a.full_name || ex.display_name || 'Investor').slice(0, 120),
+              role: 'investor',
+              share_percentage: safeShare,
+              account_status: 'active',
+              eligible_owner_candidate: safeShare >= minCand,
+              updated_at: nowTs
+            }, { merge: true });
+          } else {
+            batch1.set(userRef, {
+              uid: a.applicant_uid,
+              email: String(a.email || '').trim().toLowerCase(),
+              full_name: String(a.full_name || '').slice(0, 120),
+              display_name: String(a.full_name || '').slice(0, 120),
+              mobile: String(a.mobile || '').slice(0, 30),
+              address: String(a.address || '').slice(0, 500),
+              occupation: String(a.occupation || '').slice(0, 120),
+              organisation: String(a.organisation || '').slice(0, 200),
+              role: 'investor',
+              account_status: 'active',
+              verified_investment_inr: amt,
+              share_percentage: eq,
+              can_invest: true, can_withdraw: true, can_vote: true, can_create_proposals: true,
+              frozen_investments: false, frozen_withdrawals: false,
+              activated_at: nowTs,
+              created_at: nowTs,
+              updated_at: nowTs
+            });
+            batch1.set(db.collection('shareholders_public').doc(a.applicant_uid), {
+              uid: a.applicant_uid,
+              display_name: String(a.full_name || 'Investor').slice(0, 120),
+              role: 'investor',
+              share_percentage: eq,
+              account_status: 'active',
+              eligible_owner_candidate: eq >= minCand,
+              updated_at: nowTs
+            });
+          }
+          await batch1.commit();
+
+          // Step 2: Atomically record ledger entries and lock application as Account Activated.
+          step = 'finalize-activation-batch';
+          const batch2 = db.batch();
+          batch2.update(db.collection('applications').doc(appId), patch);
+          batch2.set(db.collection('investments').doc(), {
+            investor_uid: a.applicant_uid,
+            investor_name: String(a.full_name || '').slice(0, 120),
+            category: cat,
+            entry_type: 'investment',
+            amount_inr: amt,
+            equity_pct: eq,
+            payment_ref: payRef,
+            payment_method: payMethod,
+            payment_date: payDate,
+            reason: `Verified onboarding investment (Application ${appId})`.slice(0, 1000),
+            application_id: appId,
+            status: 'Investment Verified',
+            verified_by: E.ctx.user.uid,
+            created_at: nowTs,
+            updated_at: nowTs
+          });
+          if (eq > 0) {
+            batch2.set(db.collection('share_allocations').doc(), {
+              target_uid: a.applicant_uid,
+              target_name: String(a.full_name || '').slice(0, 120),
+              previous_share_pct: 0,
+              new_share_pct: eq,
+              delta_pct: eq,
+              change_type: 'equity_allocation',
+              reason: `Initial verified equity allocation from application ${appId} (Ref: ${payRef})`.slice(0, 1000),
+              equity_funding_target_inr: summary.equityFundingTargetInr,
+              actor_uid: E.ctx.user.uid,
+              created_at: nowTs
+            });
+          }
+          if (!E.ctx.settings?.owner_share_initial_locked) {
+            batch2.set(db.collection('portal_settings').doc('governance'), {
+              owner_share_initial_locked: true,
+              owner_share_locked_at: nowTs,
+              owner_share_locked_by: E.ctx.user.uid,
+              updated_at: nowTs
+            }, { merge: true });
+          }
+          await batch2.commit();
+          if (E.ctx.settings) E.ctx.settings.owner_share_initial_locked = true;
+
+          await E.logAudit('INVESTOR_ACCOUNT_ACTIVATED', 'applications', a.applicant_uid, { appId, category: cat, amount_inr: amt, equity_pct: eq, payment_ref: payRef });
+          E.closeModal();
+          E.showToast('Investor account activated! Share login instructions below.', 'success');
+          E.openModal('Investor Activated – Login Instructions', `
+            <div class="alert alert-green mb-2">Account activated for <strong>${E.escapeHtml(a.full_name)}</strong> (${E.escapeHtml(a.email)}).</div>
+            <p class="text-sm text-muted">Share these secure login instructions with the investor (do not send passwords via insecure channels):</p>
+            <textarea class="form-control mono mt-2" rows="6" readonly onclick="this.select()">EduGM Investor Portal – Account Activated
 Portal URL: ${window.location.origin}${window.location.pathname}
 Login Email: ${a.email}
 Verified Investment: ${E.formatINR(amt)} (${cat})
 Assigned Equity: ${eq.toFixed(2)}%
 Sign in with the password you created during application, or click "Forgot Password?" to set a new password.</textarea>
-        `);
-      } else {
-        await E.logAudit('APPLICATION_UPDATED', 'applications', a.applicant_uid || null, { appId, status, amt, eq });
-        E.closeModal();
-        E.showToast('Application updated.', 'success');
+          `);
+        } else {
+          step = 'update-application';
+          await db.collection('applications').doc(appId).update(patch);
+          await E.logAudit('APPLICATION_UPDATED', 'applications', a.applicant_uid || null, { appId, status, amt, eq });
+          E.closeModal();
+          E.showToast('Application updated.', 'success');
+        }
+        await renderOwnerApplications(body);
+      } catch (err) {
+        const msg = E.formatDbError(err, step);
+        if (errBox) { errBox.textContent = msg; errBox.classList.remove('hidden'); }
+        E.showToast(msg, 'error');
+        if (saveBtn) saveBtn.disabled = false;
+        if (actBtnEl) actBtnEl.disabled = false;
       }
-      await renderOwnerApplications(body);
     };
 
     document.getElementById('owner-app-form').onsubmit = (e) => { e.preventDefault(); saveChanges(false); };
@@ -813,38 +929,48 @@ Sign in with the password you created during application, or click "Forgot Passw
       const target = holders.find(u => u.uid === btn.dataset.adjUid);
       btn.onclick = () => {
         E.openModal(`Adjust Share Allocation: ${target.full_name || target.email}`, `
-          <p class="text-xs text-muted mb-2">Current Pool: ${E.formatPct(s.allocatedInvestorPct)} / ${s.investorPoolMaxPct}%. Investor equity pool can never exceed the configured cap.</p>
+          <p class="text-xs text-muted mb-2">Current Pool: ${E.formatPct(s.allocatedInvestorPct)} / ${s.investorPoolMaxPct}%. Investor equity pool can never exceed the configured cap. Existing positive shares cannot be silently reduced below current balance (formal removal requires a governance vote).</p>
           <form id="adj-share-form" class="flex flex-col gap-2">
-            <div class="form-group"><label>New Equity Share % (Previous: ${E.formatPct(target.share_percentage || 0)})</label><input id="as-val" type="number" step="0.01" min="0" max="${s.investorPoolMaxPct}" class="form-control" required value="${Number(target.share_percentage || 0)}" /></div>
-            <div class="form-group"><label>Mandatory Adjustment Reason *</label><textarea id="as-reason" class="form-control" rows="3" required minlength="5" placeholder="Document board approval, correction reference, or valuation basis…"></textarea></div>
+            <div class="form-group"><label>New Equity Share % (Previous: ${E.formatPct(target.share_percentage || 0)})</label><input id="as-val" type="number" step="0.01" min="${Number(target.share_percentage || 0)}" max="${s.investorPoolMaxPct}" class="form-control" required value="${Number(target.share_percentage || 0)}" /></div>
+            <div class="form-group"><label>Mandatory Adjustment Reason *</label><textarea id="as-reason" class="form-control" rows="3" required minlength="5" maxlength="1000" placeholder="Document board approval, correction reference, or valuation basis…"></textarea></div>
             <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Save Allocation</button></div>
           </form>
         `, 'narrow');
         document.getElementById('adj-share-form').onsubmit = async (e) => {
           e.preventDefault();
-          const prev = Number(target.share_percentage || 0);
-          const next = Number(document.getElementById('as-val').value);
-          const reason = document.getElementById('as-reason').value.trim();
-          const check = E.validateShareAllocation(s.allocatedInvestorPct, prev, next, s.investorPoolMaxPct);
-          if (!check.ok) { E.showToast(check.error, 'error'); return; }
-          const db = E.ctx.db;
-          await db.collection('users').doc(target.uid).update({ share_percentage: next, updated_at: firebase.firestore.FieldValue.serverTimestamp() });
-          await db.collection('shareholders_public').doc(target.uid).set({
-            uid: target.uid, display_name: target.full_name || target.display_name || 'Shareholder',
-            role: target.role, share_percentage: next, account_status: target.account_status || 'active',
-            eligible_owner_candidate: next >= Math.max(25, Number(E.ctx.settings?.owner_candidate_min_share_pct ?? 25)),
-            updated_at: firebase.firestore.FieldValue.serverTimestamp()
-          }, { merge: true });
-          await db.collection('share_allocations').add({
-            target_uid: target.uid, target_name: target.full_name || target.email,
-            previous_share_pct: prev, new_share_pct: next, delta_pct: Number((next - prev).toFixed(4)),
-            change_type: 'manual_adjustment', reason, equity_funding_target_inr: s.equityFundingTargetInr,
-            actor_uid: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
-          });
-          await E.logAudit('SHARE_ALLOCATION_ADJUSTED', 'shareholding', target.uid, { prev, next, reason });
-          E.closeModal();
-          E.showToast('Share allocation updated with audit entry.', 'success');
-          await renderShareholding(body);
+          try {
+            const prev = Number(target.share_percentage || 0);
+            const next = Number(document.getElementById('as-val').value);
+            const reason = document.getElementById('as-reason').value.trim().slice(0, 1000);
+            if (prev > 0 && next < prev) {
+              throw new Error(`Existing invested share (${prev.toFixed(2)}%) cannot be reduced silently by client rules. Record formal governance approval if reducing equity.`);
+            }
+            const check = E.validateShareAllocation(s.allocatedInvestorPct, prev, next, s.investorPoolMaxPct);
+            if (!check.ok) throw new Error(check.error);
+            const db = E.ctx.db;
+            const nowTs = firebase.firestore.FieldValue.serverTimestamp();
+            const batch = db.batch();
+            batch.update(db.collection('users').doc(target.uid), { share_percentage: next, updated_at: nowTs });
+            batch.set(db.collection('shareholders_public').doc(target.uid), {
+              uid: target.uid, display_name: String(target.full_name || target.display_name || 'Shareholder').slice(0, 120),
+              role: target.role, share_percentage: next, account_status: target.account_status || 'active',
+              eligible_owner_candidate: next >= Math.max(25, Number(E.ctx.settings?.owner_candidate_min_share_pct ?? 25)),
+              updated_at: nowTs
+            }, { merge: true });
+            batch.set(db.collection('share_allocations').doc(), {
+              target_uid: target.uid, target_name: String(target.full_name || target.email || '').slice(0, 120),
+              previous_share_pct: prev, new_share_pct: next, delta_pct: Number((next - prev).toFixed(4)),
+              change_type: 'manual_adjustment', reason, equity_funding_target_inr: s.equityFundingTargetInr,
+              actor_uid: E.ctx.user.uid, created_at: nowTs
+            });
+            await batch.commit();
+            await E.logAudit('SHARE_ALLOCATION_ADJUSTED', 'shareholding', target.uid, { prev, next, reason });
+            E.closeModal();
+            E.showToast('Share allocation updated with audit entry.', 'success');
+            await renderShareholding(body);
+          } catch (err) {
+            E.showToast(E.formatDbError(err, 'adjust-share'), 'error');
+          }
         };
       };
     });
@@ -855,10 +981,11 @@ Sign in with the password you created during application, or click "Forgot Passw
   async function renderOwnerInvestments(body) {
     const db = E.ctx.db;
     const [invSnap, usersSnap] = await Promise.all([
-      db.collection('investments').orderBy('created_at', 'desc').get(),
+      db.collection('investments').get(),
       db.collection('users').get()
     ]);
-    const list = invSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const list = invSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => E.toTimestampMs(b.created_at) - E.toTimestampMs(a.created_at));
     const investors = usersSnap.docs.map(d => ({ uid: d.id, ...d.data() })).filter(u => ['investor', 'board_member'].includes(u.role));
 
     body.innerHTML = `
@@ -916,32 +1043,39 @@ Sign in with the password you created during application, or click "Forgot Passw
             <div class="form-group"><label>Category</label><select id="cf-cat" class="form-control"><option>Equity</option><option>Loan</option><option>Donation</option></select></div>
           </div>
           <div class="form-grid">
-            <div class="form-group"><label>Signed Amount (use negative for reversal)</label><input id="cf-amt" type="number" step="0.01" class="form-control" required /></div>
-            <div class="form-group"><label>Reference</label><input id="cf-ref" class="form-control" required /></div>
+            <div class="form-group"><label>Signed Amount (non-zero; negative for reversal)</label><input id="cf-amt" type="number" step="0.01" class="form-control" required /></div>
+            <div class="form-group"><label>Reference</label><input id="cf-ref" class="form-control" maxlength="128" required /></div>
           </div>
-          <div class="form-group"><label>Mandatory Reason *</label><textarea id="cf-reason" class="form-control" rows="3" required minlength="8"></textarea></div>
+          <div class="form-group"><label>Mandatory Reason *</label><textarea id="cf-reason" class="form-control" rows="3" required minlength="8" maxlength="1000"></textarea></div>
           <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Append Ledger Entry</button></div>
         </form>
       `);
       document.getElementById('corr-form').onsubmit = async (e) => {
         e.preventDefault();
-        const sel = document.getElementById('cf-uid');
-        const uid = sel.value;
-        const name = sel.options[sel.selectedIndex].dataset.name;
-        const entryType = document.getElementById('cf-type').value;
-        const amt = Number(document.getElementById('cf-amt').value);
-        const cat = document.getElementById('cf-cat').value;
-        const reason = document.getElementById('cf-reason').value.trim();
-        await db.collection('investments').add({
-          investor_uid: uid, investor_name: name, category: cat, entry_type: entryType,
-          amount_inr: amt, equity_pct: 0, payment_ref: document.getElementById('cf-ref').value.trim(),
-          reason, status: entryType === 'reversal' ? 'Reversed' : 'Correction',
-          verified_by: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
-        });
-        await E.logAudit(`LEDGER_${entryType.toUpperCase()}`, 'finance', uid, { cat, amt, reason });
-        E.closeModal();
-        E.showToast('Audit correction entry recorded.', 'success');
-        await renderOwnerInvestments(body);
+        try {
+          const sel = document.getElementById('cf-uid');
+          const uid = sel.value;
+          const name = String(sel.options[sel.selectedIndex].dataset.name || '').slice(0, 120);
+          const entryType = document.getElementById('cf-type').value;
+          const amt = Number(document.getElementById('cf-amt').value);
+          if (!amt || Number.isNaN(amt)) throw new Error('Amount cannot be zero.');
+          const cat = document.getElementById('cf-cat').value;
+          const reason = document.getElementById('cf-reason').value.trim().slice(0, 1000);
+          if (reason.length < 5) throw new Error('Reason must be at least 5 characters.');
+          await db.collection('investments').add({
+            investor_uid: uid, investor_name: name, category: cat, entry_type: entryType,
+            amount_inr: amt, equity_pct: 0, payment_ref: document.getElementById('cf-ref').value.trim().slice(0, 128),
+            reason, status: entryType === 'reversal' ? 'Reversed' : 'Correction',
+            verified_by: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp(),
+            updated_at: firebase.firestore.FieldValue.serverTimestamp()
+          });
+          await E.logAudit(`LEDGER_${entryType.toUpperCase()}`, 'finance', uid, { cat, amt, reason });
+          E.closeModal();
+          E.showToast('Audit correction entry recorded.', 'success');
+          await renderOwnerInvestments(body);
+        } catch (err) {
+          E.showToast(E.formatDbError(err, 'ledger-correction'), 'error');
+        }
       };
     };
   }
@@ -951,10 +1085,11 @@ Sign in with the password you created during application, or click "Forgot Passw
     const db = E.ctx.db;
     const signCfg = (E.ctx.config && E.ctx.config.intraFastSign) || {};
     const [agrSnap, usersSnap] = await Promise.all([
-      db.collection('agreements').orderBy('created_at', 'desc').get(),
+      db.collection('agreements').get(),
       db.collection('users').get()
     ]);
-    const list = agrSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const list = agrSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => E.toTimestampMs(b.created_at) - E.toTimestampMs(a.created_at));
     const investors = usersSnap.docs.map(d => ({ uid: d.id, ...d.data() })).filter(u => ['investor', 'board_member', 'applicant'].includes(u.role));
 
     body.innerHTML = `
@@ -1021,15 +1156,15 @@ Sign in with the password you created during application, or click "Forgot Passw
           e.preventDefault();
           const sel = document.getElementById('ta-uid');
           const invUid = sel.value;
-          const invName = sel.options[sel.selectedIndex].dataset.name;
+          const invName = String(sel.options[sel.selectedIndex].dataset.name || '').slice(0, 120);
           const submitBtn = document.getElementById('ta-submit');
           submitBtn.disabled = true; submitBtn.textContent = 'Assigning…';
           try {
             const ref = await db.collection('agreements').add({
               investor_uid: invUid, investor_name: invName,
-              title: tpl.title, category: tpl.category || 'General',
-              file_url: tpl.file_url || '', file_name: tpl.file_name || '',
-              document_text: tpl.document_text || '',
+              title: String(tpl.title || '').slice(0, 200), category: tpl.category || 'General',
+              file_url: tpl.file_url || '', file_name: String(tpl.file_name || '').slice(0, 255),
+              document_text: String(tpl.document_text || '').slice(0, 50000),
               fast_sign_status: 'pending', uploaded_by: E.ctx.user.uid,
               created_at: firebase.firestore.FieldValue.serverTimestamp(),
               updated_at: firebase.firestore.FieldValue.serverTimestamp()
@@ -1039,7 +1174,7 @@ Sign in with the password you created during application, or click "Forgot Passw
             E.showToast(`Agreement assigned to ${invName}.`, 'success');
             await renderOwnerAgreements(body);
           } catch (err) {
-            E.showToast(err.message, 'error');
+            E.showToast(E.formatDbError(err, 'assign-template'), 'error');
             submitBtn.disabled = false; submitBtn.textContent = 'Assign Copy';
           }
         };
@@ -1059,7 +1194,7 @@ Sign in with the password you created during application, or click "Forgot Passw
           await E.logAudit('AGREEMENT_SENT_FAST_SIGN', 'agreements', agr.investor_uid, { agreement_id: agr.id });
           E.showToast('Sent to CodeBihin Intra Fast Sign.', 'success');
           await renderOwnerAgreements(body);
-        } catch (err) { E.showToast(err.message, 'error'); }
+        } catch (err) { E.showToast(E.formatDbError(err, 'send-fast-sign'), 'error'); }
       };
     });
 
@@ -1076,12 +1211,12 @@ Sign in with the password you created during application, or click "Forgot Passw
             ${!investors.length ? '<div class="text-xs text-muted mt-1">No investors or applicants yet — saving as a reusable Template. You can assign copies to investors later.</div>' : ''}
           </div>
           <div class="form-grid">
-            <div class="form-group"><label>Title *</label><input id="au-title" class="form-control" required placeholder="e.g., Shareholder Equity Agreement v1" /></div>
+            <div class="form-group"><label>Title *</label><input id="au-title" class="form-control" required maxlength="200" placeholder="e.g., Shareholder Equity Agreement v1" /></div>
             <div class="form-group"><label>Category</label><select id="au-cat" class="form-control"><option>Equity</option><option>Loan</option><option>Donation</option><option>NDA</option><option>Governance</option><option>General</option></select></div>
           </div>
           <div class="form-group"><label>Upload PDF / Document (max 10MB)</label><input id="au-file" type="file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.webp" /></div>
           <div class="form-group"><label>Or Hosted PDF URL (https://)</label><input id="au-url" type="url" class="form-control" placeholder="https://..." /></div>
-          <div class="form-group"><label>Readable Key Clauses / Agreement Text (shown inside portal)</label><textarea id="au-text" class="form-control" rows="4" placeholder="Paste key clauses or full text for easy in-portal reading…"></textarea></div>
+          <div class="form-group"><label>Readable Key Clauses / Agreement Text (shown inside portal)</label><textarea id="au-text" class="form-control" rows="4" maxlength="50000" placeholder="Paste key clauses or full text for easy in-portal reading…"></textarea></div>
           <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary" id="au-submit">Save Agreement</button></div>
         </form>
       `, 'wide');
@@ -1093,8 +1228,11 @@ Sign in with the password you created during application, or click "Forgot Passw
           const sel = document.getElementById('au-uid');
           const invUid = sel.value;
           const isTemplate = invUid === 'TEMPLATE';
-          const invName = sel.options[sel.selectedIndex].dataset.name;
+          const invName = String(sel.options[sel.selectedIndex].dataset.name || '').slice(0, 120);
           let fileUrl = document.getElementById('au-url').value.trim();
+          if (fileUrl && !/^https:\/\//i.test(fileUrl)) {
+            throw new Error('Hosted PDF URL must start with https:// (required by security rules).');
+          }
           let fileName = '';
           const file = document.getElementById('au-file').files[0];
           if (file) {
@@ -1104,10 +1242,10 @@ Sign in with the password you created during application, or click "Forgot Passw
           }
           const ref = await db.collection('agreements').add({
             investor_uid: invUid, investor_name: invName,
-            title: document.getElementById('au-title').value.trim(),
+            title: document.getElementById('au-title').value.trim().slice(0, 200),
             category: document.getElementById('au-cat').value,
-            file_url: fileUrl, file_name: fileName,
-            document_text: document.getElementById('au-text').value.trim(),
+            file_url: fileUrl, file_name: String(fileName || '').slice(0, 255),
+            document_text: document.getElementById('au-text').value.trim().slice(0, 50000),
             fast_sign_status: 'pending', uploaded_by: E.ctx.user.uid,
             created_at: firebase.firestore.FieldValue.serverTimestamp(),
             updated_at: firebase.firestore.FieldValue.serverTimestamp()
@@ -1117,7 +1255,7 @@ Sign in with the password you created during application, or click "Forgot Passw
           E.showToast(isTemplate ? 'Agreement template saved.' : 'Agreement assigned to investor.', 'success');
           await renderOwnerAgreements(body);
         } catch (err) {
-          E.showToast(err.message, 'error');
+          E.showToast(E.formatDbError(err, 'upload-agreement'), 'error');
           btn.disabled = false; btn.textContent = 'Save Agreement';
         }
       };
@@ -1127,8 +1265,9 @@ Sign in with the password you created during application, or click "Forgot Passw
   // 6. WITHDRAWALS (APPROVE / REJECT / INFO / MANUAL REPAYMENT)
   async function renderOwnerWithdrawals(body) {
     const db = E.ctx.db;
-    const snap = await db.collection('withdrawals').orderBy('created_at', 'desc').get();
-    const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const snap = await db.collection('withdrawals').get();
+    const list = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => E.toTimestampMs(b.created_at) - E.toTimestampMs(a.created_at));
 
     body.innerHTML = `
       <div class="alert alert-blue mb-2 text-sm">Funds are <strong>never</strong> transferred automatically. Verify external payment manually before recording a repayment entry.</div>
@@ -1144,7 +1283,7 @@ Sign in with the password you created during application, or click "Forgot Passw
                 <td class="font-semibold">${E.formatINR(w.amount_inr)}</td>
                 <td>${E.statusBadge(w.status)}</td>
                 <td class="mono text-xs">${E.escapeHtml(w.repayment_ref || '—')}</td>
-                <td><button class="btn btn-secondary btn-sm" data-manage-wd="${w.id}">Review</button></td>
+                <td><button class="btn btn-secondary btn-sm" data-manage-wd="${w.id}">${w.status === 'repaid' ? 'View' : 'Review'}</button></td>
               </tr>`).join('') || `<tr><td colspan="7">${E.renderEmptyState('No withdrawal requests', 'Investor requests will appear here for review.')}</td></tr>`}
           </tbody>
         </table>
@@ -1154,6 +1293,7 @@ Sign in with the password you created during application, or click "Forgot Passw
     body.querySelectorAll('[data-manage-wd]').forEach(btn => {
       const w = list.find(x => x.id === btn.dataset.manageWd);
       btn.onclick = () => {
+        const isLocked = w.status === 'repaid';
         E.openModal(`Withdrawal Request: ${w.investor_name || w.investor_uid}`, `
           <div class="kv-grid mb-2">
             <div><div class="kv-label">Category</div><div class="kv-val">${E.escapeHtml(w.category)}</div></div>
@@ -1162,52 +1302,62 @@ Sign in with the password you created during application, or click "Forgot Passw
             <div><div class="kv-label">Reason</div><div class="text-sm">${E.escapeHtml(w.reason)}</div></div>
           </div>
           ${w.applicant_response ? `<div class="alert alert-blue mb-2 text-sm"><strong>Investor Response:</strong> ${E.escapeHtml(w.applicant_response)}</div>` : ''}
+          ${isLocked ? `<div class="alert alert-green mb-2 text-sm"><strong>Already Repaid (Locked):</strong> Repayment ref <span class="mono">${E.escapeHtml(w.repayment_ref || '—')}</span> on ${E.escapeHtml(w.repayment_date || '—')}. Completed repayment records are immutable.</div>` : ''}
           <form id="wd-own-form" class="flex flex-col gap-2">
             <div class="form-group"><label>Decision / Status</label>
-              <select id="wo-status" class="form-control">
+              <select id="wo-status" class="form-control" ${isLocked ? 'disabled' : ''}>
                 ${['pending', 'info_required', 'approved', 'rejected', 'repaid'].map(s => `<option value="${s}" ${w.status === s ? 'selected' : ''}>${s}</option>`).join('')}
               </select>
             </div>
-            <div class="form-group"><label>Owner Note / Info Request</label><textarea id="wo-notes" class="form-control" rows="2">${E.escapeHtml(w.owner_notes || '')}</textarea></div>
+            <div class="form-group"><label>Owner Note / Info Request</label><textarea id="wo-notes" class="form-control" rows="2" maxlength="2000" ${isLocked ? 'disabled' : ''}>${E.escapeHtml(w.owner_notes || '')}</textarea></div>
             <hr class="divider" />
             <div class="text-xs font-semibold text-muted">Manual Repayment Verification (required when status = repaid)</div>
             <div class="form-grid">
-              <div class="form-group"><label>Repayment UTR / Ref</label><input id="wo-ref" class="form-control" value="${E.escapeHtml(w.repayment_ref || '')}" /></div>
-              <div class="form-group"><label>Repayment Date</label><input id="wo-date" type="date" class="form-control" value="${E.escapeHtml(w.repayment_date || '')}" /></div>
-              <div class="form-group"><label>Paid Amount (INR)</label><input id="wo-amt" type="number" step="0.01" class="form-control" value="${w.repayment_amount_inr || w.amount_inr}" /></div>
+              <div class="form-group"><label>Repayment UTR / Ref (min 3 chars)</label><input id="wo-ref" class="form-control" maxlength="128" value="${E.escapeHtml(w.repayment_ref || '')}" ${isLocked ? 'disabled' : ''} /></div>
+              <div class="form-group"><label>Repayment Date</label><input id="wo-date" type="date" class="form-control" value="${E.escapeHtml(w.repayment_date || '')}" ${isLocked ? 'disabled' : ''} /></div>
+              <div class="form-group"><label>Paid Amount (INR)</label><input id="wo-amt" type="number" step="0.01" min="0" class="form-control" value="${w.repayment_amount_inr || w.amount_inr}" ${isLocked ? 'disabled' : ''} /></div>
             </div>
-            <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Save Decision</button></div>
+            ${!isLocked ? `<div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Save Decision</button></div>` : `<div class="flex justify-end gap-2 mt-2"><button type="button" class="btn btn-secondary" onclick="EduGM.closeModal()">Close</button></div>`}
           </form>
         `, 'wide');
-        document.getElementById('wd-own-form').onsubmit = async (e) => {
-          e.preventDefault();
-          const st = document.getElementById('wo-status').value;
-          const ref = document.getElementById('wo-ref').value.trim();
-          const paidDate = document.getElementById('wo-date').value;
-          const paidAmt = Number(document.getElementById('wo-amt').value || 0);
-          if (st === 'repaid' && (!ref || !paidDate || paidAmt <= 0)) {
-            E.showToast('Repayment reference, date, and amount are required to mark as repaid.', 'error'); return;
-          }
-          await db.collection('withdrawals').doc(w.id).update({
-            status: st, owner_notes: document.getElementById('wo-notes').value.trim(),
-            repayment_ref: ref, repayment_date: paidDate, repayment_amount_inr: paidAmt,
-            processed_by: E.ctx.user.uid, processed_at: firebase.firestore.FieldValue.serverTimestamp(),
-            updated_at: firebase.firestore.FieldValue.serverTimestamp()
-          });
-          if (st === 'repaid' && w.status !== 'repaid') {
-            await db.collection('investments').add({
-              investor_uid: w.investor_uid, investor_name: w.investor_name || '',
-              category: w.category, entry_type: 'repayment', amount_inr: -Math.abs(paidAmt),
-              equity_pct: 0, payment_ref: ref, payment_date: paidDate,
-              reason: `Manual repayment for withdrawal ${w.id}`, status: 'Repaid',
-              verified_by: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
-            });
-          }
-          await E.logAudit(`WITHDRAWAL_${st.toUpperCase()}`, 'withdrawals', w.investor_uid, { withdrawal_id: w.id, ref });
-          E.closeModal();
-          E.showToast('Withdrawal record updated.', 'success');
-          await renderOwnerWithdrawals(body);
-        };
+        if (!isLocked) {
+          document.getElementById('wd-own-form').onsubmit = async (e) => {
+            e.preventDefault();
+            try {
+              const st = document.getElementById('wo-status').value;
+              const ref = document.getElementById('wo-ref').value.trim().slice(0, 128);
+              const paidDate = document.getElementById('wo-date').value;
+              const paidAmt = Number(document.getElementById('wo-amt').value || 0);
+              if (st === 'repaid' && (ref.length < 3 || !paidDate || paidAmt <= 0)) {
+                throw new Error('Repayment reference (min 3 chars), date, and positive amount are required to mark as repaid.');
+              }
+              const nowTs = firebase.firestore.FieldValue.serverTimestamp();
+              const batch = db.batch();
+              batch.update(db.collection('withdrawals').doc(w.id), {
+                status: st, owner_notes: document.getElementById('wo-notes').value.trim().slice(0, 2000),
+                repayment_ref: ref, repayment_date: paidDate, repayment_amount_inr: paidAmt,
+                processed_by: E.ctx.user.uid, processed_at: nowTs,
+                updated_at: nowTs
+              });
+              if (st === 'repaid') {
+                batch.set(db.collection('investments').doc(), {
+                  investor_uid: w.investor_uid, investor_name: String(w.investor_name || '').slice(0, 120),
+                  category: w.category, entry_type: 'repayment', amount_inr: -Math.abs(paidAmt),
+                  equity_pct: 0, payment_ref: ref, payment_date: paidDate,
+                  reason: `Manual repayment for withdrawal ${w.id}`.slice(0, 1000), status: 'Repaid',
+                  verified_by: E.ctx.user.uid, created_at: nowTs, updated_at: nowTs
+                });
+              }
+              await batch.commit();
+              await E.logAudit(`WITHDRAWAL_${st.toUpperCase()}`, 'withdrawals', w.investor_uid, { withdrawal_id: w.id, ref });
+              E.closeModal();
+              E.showToast('Withdrawal record updated.', 'success');
+              await renderOwnerWithdrawals(body);
+            } catch (err) {
+              E.showToast(E.formatDbError(err, 'update-withdrawal'), 'error');
+            }
+          };
+        }
       };
     });
   }
@@ -1216,10 +1366,11 @@ Sign in with the password you created during application, or click "Forgot Passw
   async function renderOwnerNotices(body) {
     const db = E.ctx.db;
     const [noticeSnap, usersSnap] = await Promise.all([
-      db.collection('notices').orderBy('created_at', 'desc').get(),
+      db.collection('notices').get(),
       db.collection('users').get()
     ]);
-    const notices = noticeSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const notices = noticeSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => E.toTimestampMs(b.created_at) - E.toTimestampMs(a.created_at));
     const investors = usersSnap.docs.map(d => ({ uid: d.id, ...d.data() })).filter(u => ['investor', 'board_member'].includes(u.role));
 
     body.innerHTML = `
@@ -1255,7 +1406,7 @@ Sign in with the password you created during application, or click "Forgot Passw
               ${investors.map(u => `<label class="check-row"><span><input type="checkbox" value="${u.uid}" style="margin-right:0.5rem;" />${E.escapeHtml(u.full_name || u.email)}</span><span class="text-xs text-muted">${E.escapeHtml(u.role)}</span></label>`).join('') || '<p class="text-xs text-muted">No active investors.</p>'}
             </div>
           </div>
-          <div class="form-group"><label>Notice Body *</label><textarea id="nf-body" class="form-control" rows="5" required></textarea></div>
+          <div class="form-group"><label>Notice Body *</label><textarea id="nf-body" class="form-control" rows="5" required maxlength="10000"></textarea></div>
           <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary">Publish Notice</button></div>
         </form>
       `);
@@ -1264,20 +1415,24 @@ Sign in with the password you created during application, or click "Forgot Passw
       };
       document.getElementById('notice-form').onsubmit = async (e) => {
         e.preventDefault();
-        const scope = document.getElementById('nf-scope').value;
-        const targets = scope === 'selected' ? [...document.querySelectorAll('#nf-sel-wrap input:checked')].map(i => i.value) : [];
-        if (scope === 'selected' && !targets.length) { E.showToast('Pick at least one recipient.', 'error'); return; }
-        await db.collection('notices').add({
-          title: document.getElementById('nf-title').value.trim(),
-          body: document.getElementById('nf-body').value.trim(),
-          priority: document.getElementById('nf-prio').value,
-          target_scope: scope, target_uids: targets,
-          created_by: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
-        });
-        await E.logAudit('NOTICE_SENT', 'notices', null, { scope, count: targets.length });
-        E.closeModal();
-        E.showToast('Notice published.', 'success');
-        await renderOwnerNotices(body);
+        try {
+          const scope = document.getElementById('nf-scope').value;
+          const targets = scope === 'selected' ? [...document.querySelectorAll('#nf-sel-wrap input:checked')].map(i => i.value) : [];
+          if (scope === 'selected' && !targets.length) throw new Error('Pick at least one recipient.');
+          await db.collection('notices').add({
+            title: document.getElementById('nf-title').value.trim().slice(0, 200),
+            body: document.getElementById('nf-body').value.trim().slice(0, 10000),
+            priority: document.getElementById('nf-prio').value,
+            target_scope: scope, target_uids: targets,
+            created_by: E.ctx.user.uid, created_at: firebase.firestore.FieldValue.serverTimestamp()
+          });
+          await E.logAudit('NOTICE_SENT', 'notices', null, { scope, count: targets.length });
+          E.closeModal();
+          E.showToast('Notice published.', 'success');
+          await renderOwnerNotices(body);
+        } catch (err) {
+          E.showToast(E.formatDbError(err, 'send-notice'), 'error');
+        }
       };
     };
   }
@@ -1313,7 +1468,7 @@ Sign in with the password you created during application, or click "Forgot Passw
               ${thread.map(m => `<div class="bubble ${m.sender_uid === E.ctx.user.uid ? 'me' : 'them'}"><div>${E.escapeHtml(m.body)}</div><div class="bubble-meta">${E.escapeHtml(m.sender_name || m.sender_role)} • ${E.formatDateTime(m.created_at)}</div></div>`).join('') || E.renderEmptyState('No messages yet', 'Send a private message below.')}
             </div>
             <form id="own-msg-form" class="messages-composer">
-              <input id="own-msg-input" class="form-control" required placeholder="Write a private reply…" />
+              <input id="own-msg-input" class="form-control" required maxlength="5000" placeholder="Write a private reply…" />
               <button type="submit" class="btn btn-primary">Send</button>
             </form>
           ` : `<div class="empty-state">Select a shareholder to view their private thread.</div>`}
@@ -1329,16 +1484,20 @@ Sign in with the password you created during application, or click "Forgot Passw
     if (form) {
       form.onsubmit = async (e) => {
         e.preventDefault();
-        const text = document.getElementById('own-msg-input').value.trim();
+        const text = document.getElementById('own-msg-input').value.trim().slice(0, 5000);
         if (!text) return;
-        await db.collection('messages').add({
-          investor_uid: selectedMsgUid, sender_uid: E.ctx.user.uid,
-          sender_name: E.ctx.profile.full_name || 'EduGM Owner', sender_role: 'owner',
-          body: text, read_by_owner: true, read_by_investor: false,
-          created_at: firebase.firestore.FieldValue.serverTimestamp()
-        });
-        await E.logAudit('PRIVATE_MESSAGE_SENT', 'messages', selectedMsgUid, {});
-        await renderOwnerMessages(body);
+        try {
+          await db.collection('messages').add({
+            investor_uid: selectedMsgUid, sender_uid: E.ctx.user.uid,
+            sender_name: String(E.ctx.profile.full_name || 'EduGM Owner').slice(0, 120), sender_role: 'owner',
+            body: text, read_by_owner: true, read_by_investor: false,
+            created_at: firebase.firestore.FieldValue.serverTimestamp()
+          });
+          await E.logAudit('PRIVATE_MESSAGE_SENT', 'messages', selectedMsgUid, {});
+          await renderOwnerMessages(body);
+        } catch (err) {
+          E.showToast(E.formatDbError(err, 'owner-send-message'), 'error');
+        }
       };
     }
   }
@@ -1366,10 +1525,11 @@ Sign in with the password you created during application, or click "Forgot Passw
         <div class="card">
           <h3>Governance Parameters</h3>
           <form id="gov-settings-form" class="form-grid mt-1">
-            <div class="form-group"><label>Equity Funding Target (INR)</label><input id="gs-target" type="number" class="form-control" value="${settings.equity_funding_target_inr}" required /></div>
-            <div class="form-group"><label>Proposal Support Min %</label><input id="gs-sup" type="number" min="1" max="100" class="form-control" value="${settings.proposal_support_min_pct}" required /></div>
-            <div class="form-group"><label>Owner Candidate Min % (≥25%)</label><input id="gs-cand" type="number" min="25" max="100" class="form-control" value="${Math.max(25, settings.owner_candidate_min_share_pct || 25)}" required /></div>
-            <div class="form-group"><label>Majority Threshold %</label><input id="gs-maj" type="number" min="1" max="100" class="form-control" value="${settings.majority_threshold_pct}" required /></div>
+            <div class="form-group"><label>Equity Funding Target (INR)</label><input id="gs-target" type="number" min="0" class="form-control" value="${Number(settings.equity_funding_target_inr ?? 1000000)}" required /></div>
+            <div class="form-group"><label>Proposal Support Min % (≥30%)</label><input id="gs-sup" type="number" min="30" max="100" class="form-control" value="${Math.max(30, Number(settings.proposal_support_min_pct ?? 30))}" required /></div>
+            <div class="form-group"><label>Removal Support Min % (≥30%)</label><input id="gs-rem-sup" type="number" min="30" max="100" class="form-control" value="${Math.max(30, Number(settings.removal_support_min_pct ?? 30))}" required /></div>
+            <div class="form-group"><label>Owner Candidate Min % (≥25%)</label><input id="gs-cand" type="number" min="25" max="100" class="form-control" value="${Math.max(25, Number(settings.owner_candidate_min_share_pct ?? 25))}" required /></div>
+            <div class="form-group"><label>Majority Threshold % (≥50%)</label><input id="gs-maj" type="number" min="50" max="100" class="form-control" value="${Math.max(50, Number(settings.majority_threshold_pct ?? 50))}" required /></div>
             <div style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary btn-sm">Save Governance Settings</button></div>
           </form>
         </div>
@@ -1407,28 +1567,48 @@ Sign in with the password you created during application, or click "Forgot Passw
       </div>
     `;
 
-    const toggleSetting = async (field, val) => {
-      await db.collection('portal_settings').doc('governance').set({ [field]: val, updated_at: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true });
-      await E.loadPortalSettings();
-      await E.logAudit(`SETTING_${field.toUpperCase()}`, 'security', null, { value: val });
-      E.showToast('Setting updated.', 'success');
+    const toggleSetting = async (field, val, el) => {
+      try {
+        await db.collection('portal_settings').doc('governance').set({ [field]: val, updated_at: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        await E.loadPortalSettings();
+        await E.logAudit(`SETTING_${field.toUpperCase()}`, 'security', null, { value: val });
+        E.showToast('Setting updated.', 'success');
+      } catch (err) {
+        if (el) el.checked = !val;
+        E.showToast(E.formatDbError(err, `toggle-${field}`), 'error');
+      }
     };
-    document.getElementById('tg-inv').onchange = (e) => toggleSetting('investments_frozen', e.target.checked);
-    document.getElementById('tg-wd').onchange = (e) => toggleSetting('withdrawals_frozen', e.target.checked);
+    document.getElementById('tg-inv').onchange = (e) => toggleSetting('investments_frozen', e.target.checked, e.target);
+    document.getElementById('tg-wd').onchange = (e) => toggleSetting('withdrawals_frozen', e.target.checked, e.target);
 
     document.getElementById('gov-settings-form').onsubmit = async (e) => {
       e.preventDefault();
-      const patch = {
-        equity_funding_target_inr: Number(document.getElementById('gs-target').value),
-        proposal_support_min_pct: Number(document.getElementById('gs-sup').value),
-        owner_candidate_min_share_pct: Math.max(25, Number(document.getElementById('gs-cand').value)),
-        majority_threshold_pct: Number(document.getElementById('gs-maj').value),
-        updated_at: firebase.firestore.FieldValue.serverTimestamp()
-      };
-      await db.collection('portal_settings').doc('governance').set(patch, { merge: true });
-      await E.loadPortalSettings();
-      await E.logAudit('GOVERNANCE_SETTINGS_UPDATED', 'security', null, patch);
-      E.showToast('Governance parameters saved.', 'success');
+      try {
+        const targetInr = Number(document.getElementById('gs-target').value);
+        const propSup = Number(document.getElementById('gs-sup').value);
+        const remSup = Number(document.getElementById('gs-rem-sup').value);
+        const candMin = Number(document.getElementById('gs-cand').value);
+        const maj = Number(document.getElementById('gs-maj').value);
+        if (targetInr < 0) throw new Error('Equity funding target cannot be negative.');
+        if (propSup < 30 || propSup > 100) throw new Error('Proposal support minimum must be between 30% and 100%.');
+        if (remSup < 30 || remSup > 100) throw new Error('Removal support minimum must be between 30% and 100%.');
+        if (candMin < 25 || candMin > 100) throw new Error('Owner candidate minimum must be between 25% and 100%.');
+        if (maj < 50 || maj > 100) throw new Error('Majority threshold must be between 50% and 100%.');
+        const patch = {
+          equity_funding_target_inr: targetInr,
+          proposal_support_min_pct: propSup,
+          removal_support_min_pct: remSup,
+          owner_candidate_min_share_pct: candMin,
+          majority_threshold_pct: maj,
+          updated_at: firebase.firestore.FieldValue.serverTimestamp()
+        };
+        await db.collection('portal_settings').doc('governance').set(patch, { merge: true });
+        await E.loadPortalSettings();
+        await E.logAudit('GOVERNANCE_SETTINGS_UPDATED', 'security', null, patch);
+        E.showToast('Governance parameters saved.', 'success');
+      } catch (err) {
+        E.showToast(E.formatDbError(err, 'save-governance-settings'), 'error');
+      }
     };
 
     body.querySelectorAll('[data-sec-edit]').forEach(btn => {
@@ -1459,20 +1639,24 @@ Sign in with the password you created during application, or click "Forgot Passw
     `, 'narrow');
     document.getElementById('sec-acc-form').onsubmit = async (e) => {
       e.preventDefault();
-      const patch = {
-        account_status: document.getElementById('sa-status').value,
-        frozen_investments: document.getElementById('sa-fi').checked,
-        frozen_withdrawals: document.getElementById('sa-fw').checked,
-        can_vote: document.getElementById('sa-vote').checked,
-        can_create_proposals: document.getElementById('sa-prop').checked,
-        updated_at: firebase.firestore.FieldValue.serverTimestamp()
-      };
-      await E.ctx.db.collection('users').doc(u.uid).update(patch);
-      await E.ctx.db.collection('shareholders_public').doc(u.uid).update({ account_status: patch.account_status, updated_at: firebase.firestore.FieldValue.serverTimestamp() }).catch(() => {});
-      await E.logAudit('ACCOUNT_CONTROLS_UPDATED', 'security', u.uid, patch);
-      E.closeModal();
-      E.showToast('Account security controls updated.', 'success');
-      await renderOwnerSecurity(body);
+      try {
+        const patch = {
+          account_status: document.getElementById('sa-status').value,
+          frozen_investments: document.getElementById('sa-fi').checked,
+          frozen_withdrawals: document.getElementById('sa-fw').checked,
+          can_vote: document.getElementById('sa-vote').checked,
+          can_create_proposals: document.getElementById('sa-prop').checked,
+          updated_at: firebase.firestore.FieldValue.serverTimestamp()
+        };
+        await E.ctx.db.collection('users').doc(u.uid).update(patch);
+        await E.ctx.db.collection('shareholders_public').doc(u.uid).update({ account_status: patch.account_status, updated_at: firebase.firestore.FieldValue.serverTimestamp() }).catch(() => {});
+        await E.logAudit('ACCOUNT_CONTROLS_UPDATED', 'security', u.uid, patch);
+        E.closeModal();
+        E.showToast('Account security controls updated.', 'success');
+        await renderOwnerSecurity(body);
+      } catch (err) {
+        E.showToast(E.formatDbError(err, 'manage-account-controls'), 'error');
+      }
     };
   }
 
@@ -1505,8 +1689,9 @@ Sign in with the password you created during application, or click "Forgot Passw
 
   // 9. APPEND-ONLY AUDIT TRAIL
   async function renderAuditTrail(body) {
-    const snap = await E.ctx.db.collection('audit_logs').orderBy('created_at', 'desc').limit(200).get();
-    const logs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const snap = await E.ctx.db.collection('audit_logs').limit(200).get();
+    const logs = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => E.toTimestampMs(b.created_at) - E.toTimestampMs(a.created_at));
     body.innerHTML = `
       <div class="toolbar">
         <div class="toolbar-group">
