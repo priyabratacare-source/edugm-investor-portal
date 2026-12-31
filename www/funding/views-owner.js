@@ -725,28 +725,32 @@ Sign in with the password you created during application, or click "Forgot Passw
       <div class="card mb-2 flex items-center justify-between flex-wrap gap-2">
         <div>
           <h3>Agreements &amp; CodeBihin Intra Fast Sign</h3>
-          <p class="text-sm text-muted">Upload agreements for specific investors. Status: ${signCfg.enabled ? '<span class="badge badge-green">API Enabled</span>' : '<span class="badge badge-amber">API Disabled in config.js</span>'}</p>
+          <p class="text-sm text-muted">Upload agreement templates anytime or assign directly to specific investors. Status: ${signCfg.enabled ? '<span class="badge badge-green">API Enabled</span>' : '<span class="badge badge-amber">API Disabled in config.js</span>'}</p>
         </div>
         <button id="upload-agr-btn" class="btn btn-primary">+ Upload Agreement</button>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Agreement</th><th>Investor</th><th>Category</th><th>Status</th><th>Evidence</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Agreement</th><th>Assigned To</th><th>Category</th><th>Status</th><th>Evidence</th><th>Actions</th></tr></thead>
           <tbody>
-            ${list.map(a => `
+            ${list.map(a => {
+              const isTemplate = a.investor_uid === 'TEMPLATE';
+              return `
               <tr>
                 <td><strong>${E.escapeHtml(a.title)}</strong><div class="text-xs text-muted">${E.formatDate(a.created_at)}</div></td>
-                <td>${E.escapeHtml(a.investor_name || a.investor_uid)}</td>
+                <td>${isTemplate ? '<span class="badge badge-gray">Template / Unassigned</span>' : E.escapeHtml(a.investor_name || a.investor_uid)}</td>
                 <td>${E.escapeHtml(a.category || 'General')}</td>
-                <td>${E.statusBadge(a.fast_sign_status || 'pending')}</td>
+                <td>${isTemplate ? '<span class="badge badge-blue">Template</span>' : E.statusBadge(a.fast_sign_status || 'pending')}</td>
                 <td class="mono text-xs">${a.verification_evidence ? E.escapeHtml(typeof a.verification_evidence === 'string' ? a.verification_evidence.slice(0, 24) : 'Verified') : '—'}</td>
                 <td>
                   <div class="flex flex-wrap gap-1">
                     <button class="btn btn-secondary btn-sm" data-read-agr="${a.id}">View</button>
-                    ${signCfg.enabled && a.fast_sign_status === 'pending' ? `<button class="btn btn-soft btn-sm" data-send-agr="${a.id}">Send Fast Sign</button>` : ''}
+                    ${isTemplate ? `<button class="btn btn-soft btn-sm" data-assign-tpl="${a.id}">Assign to Investor</button>` : ''}
+                    ${!isTemplate && signCfg.enabled && a.fast_sign_status === 'pending' ? `<button class="btn btn-soft btn-sm" data-send-agr="${a.id}">Send Fast Sign</button>` : ''}
                   </div>
                 </td>
-              </tr>`).join('') || `<tr><td colspan="6">${E.renderEmptyState('No agreements uploaded', 'Upload an agreement PDF and assign it to an investor.')}</td></tr>`}
+              </tr>`;
+            }).join('') || `<tr><td colspan="6">${E.renderEmptyState('No agreements uploaded', 'Upload an agreement PDF template or assign it to an investor.')}</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -754,6 +758,56 @@ Sign in with the password you created during application, or click "Forgot Passw
 
     body.querySelectorAll('[data-read-agr]').forEach(btn => {
       btn.onclick = () => E.openDocumentPreviewModal(list.find(x => x.id === btn.dataset.readAgr));
+    });
+    body.querySelectorAll('[data-assign-tpl]').forEach(btn => {
+      const tpl = list.find(x => x.id === btn.dataset.assignTpl);
+      btn.onclick = () => {
+        if (!investors.length) {
+          E.showToast('No investor or applicant accounts exist yet. Invite an investor first, then assign this template.', 'error');
+          return;
+        }
+        E.openModal(`Assign Template: ${tpl.title}`, `
+          <p class="text-sm text-muted mb-2">Creates an individual pending agreement copy for the selected user. The master template remains unchanged.</p>
+          <form id="tpl-assign-form" class="flex flex-col gap-2">
+            <div class="form-group">
+              <label>Select Recipient *</label>
+              <select id="ta-uid" class="form-control">
+                ${investors.map(u => `<option value="${E.escapeHtml(u.uid)}" data-name="${E.escapeHtml(u.full_name || u.email)}">${E.escapeHtml(u.full_name || u.email)} (${E.escapeHtml(u.role)})</option>`).join('')}
+              </select>
+            </div>
+            <div class="flex justify-end gap-2 mt-2">
+              <button type="button" class="btn btn-secondary" onclick="EduGM.closeModal()">Cancel</button>
+              <button type="submit" class="btn btn-primary" id="ta-submit">Assign Copy</button>
+            </div>
+          </form>
+        `, 'narrow');
+        document.getElementById('tpl-assign-form').onsubmit = async (e) => {
+          e.preventDefault();
+          const sel = document.getElementById('ta-uid');
+          const invUid = sel.value;
+          const invName = sel.options[sel.selectedIndex].dataset.name;
+          const submitBtn = document.getElementById('ta-submit');
+          submitBtn.disabled = true; submitBtn.textContent = 'Assigning…';
+          try {
+            const ref = await db.collection('agreements').add({
+              investor_uid: invUid, investor_name: invName,
+              title: tpl.title, category: tpl.category || 'General',
+              file_url: tpl.file_url || '', file_name: tpl.file_name || '',
+              document_text: tpl.document_text || '',
+              fast_sign_status: 'pending', uploaded_by: E.ctx.user.uid,
+              created_at: firebase.firestore.FieldValue.serverTimestamp(),
+              updated_at: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            await E.logAudit('AGREEMENT_ASSIGNED_FROM_TEMPLATE', 'agreements', invUid, { template_id: tpl.id, agreement_id: ref.id });
+            E.closeModal();
+            E.showToast(`Agreement assigned to ${invName}.`, 'success');
+            await renderOwnerAgreements(body);
+          } catch (err) {
+            E.showToast(err.message, 'error');
+            submitBtn.disabled = false; submitBtn.textContent = 'Assign Copy';
+          }
+        };
+      };
     });
     body.querySelectorAll('[data-send-agr]').forEach(btn => {
       const agr = list.find(x => x.id === btn.dataset.sendAgr);
@@ -774,10 +828,17 @@ Sign in with the password you created during application, or click "Forgot Passw
     });
 
     document.getElementById('upload-agr-btn').onclick = () => {
-      if (!investors.length) { E.showToast('No investor or applicant accounts found.', 'error'); return; }
+      const recipientOptions = [
+        `<option value="TEMPLATE" data-name="Template / Unassigned">General Template / Unassigned (Save for Later)</option>`,
+        ...investors.map(u => `<option value="${E.escapeHtml(u.uid)}" data-name="${E.escapeHtml(u.full_name || u.email)}">${E.escapeHtml(u.full_name || u.email)} (${E.escapeHtml(u.role)})</option>`)
+      ].join('');
       E.openModal('Upload Investment Agreement', `
         <form id="agr-up-form" class="flex flex-col gap-2">
-          <div class="form-group"><label>Intended Investor *</label><select id="au-uid" class="form-control">${investors.map(u => `<option value="${u.uid}" data-name="${E.escapeHtml(u.full_name || u.email)}">${E.escapeHtml(u.full_name || u.email)} (${E.escapeHtml(u.role)})</option>`).join('')}</select></div>
+          <div class="form-group">
+            <label>Assign To</label>
+            <select id="au-uid" class="form-control">${recipientOptions}</select>
+            ${!investors.length ? '<div class="text-xs text-muted mt-1">No investors or applicants yet — saving as a reusable Template. You can assign copies to investors later.</div>' : ''}
+          </div>
           <div class="form-grid">
             <div class="form-group"><label>Title *</label><input id="au-title" class="form-control" required placeholder="e.g., Shareholder Equity Agreement v1" /></div>
             <div class="form-group"><label>Category</label><select id="au-cat" class="form-control"><option>Equity</option><option>Loan</option><option>Donation</option><option>NDA</option><option>Governance</option><option>General</option></select></div>
@@ -785,7 +846,7 @@ Sign in with the password you created during application, or click "Forgot Passw
           <div class="form-group"><label>Upload PDF / Document (max 10MB)</label><input id="au-file" type="file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.webp" /></div>
           <div class="form-group"><label>Or Hosted PDF URL (https://)</label><input id="au-url" type="url" class="form-control" placeholder="https://..." /></div>
           <div class="form-group"><label>Readable Key Clauses / Agreement Text (shown inside portal)</label><textarea id="au-text" class="form-control" rows="4" placeholder="Paste key clauses or full text for easy in-portal reading…"></textarea></div>
-          <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary" id="au-submit">Save &amp; Assign Agreement</button></div>
+          <div class="flex justify-end gap-2 mt-2"><button type="submit" class="btn btn-primary" id="au-submit">Save Agreement</button></div>
         </form>
       `, 'wide');
       document.getElementById('agr-up-form').onsubmit = async (e) => {
@@ -795,12 +856,14 @@ Sign in with the password you created during application, or click "Forgot Passw
         try {
           const sel = document.getElementById('au-uid');
           const invUid = sel.value;
+          const isTemplate = invUid === 'TEMPLATE';
           const invName = sel.options[sel.selectedIndex].dataset.name;
           let fileUrl = document.getElementById('au-url').value.trim();
           let fileName = '';
           const file = document.getElementById('au-file').files[0];
           if (file) {
-            const up = await E.uploadFile(`agreements/${invUid}`, file);
+            const storageFolder = isTemplate ? 'agreements/templates' : `agreements/${invUid}`;
+            const up = await E.uploadFile(storageFolder, file);
             fileUrl = up.url; fileName = up.name;
           }
           const ref = await db.collection('agreements').add({
@@ -813,13 +876,13 @@ Sign in with the password you created during application, or click "Forgot Passw
             created_at: firebase.firestore.FieldValue.serverTimestamp(),
             updated_at: firebase.firestore.FieldValue.serverTimestamp()
           });
-          await E.logAudit('AGREEMENT_UPLOADED', 'agreements', invUid, { agreement_id: ref.id });
+          await E.logAudit(isTemplate ? 'AGREEMENT_TEMPLATE_UPLOADED' : 'AGREEMENT_UPLOADED', 'agreements', isTemplate ? null : invUid, { agreement_id: ref.id });
           E.closeModal();
-          E.showToast('Agreement assigned to investor.', 'success');
+          E.showToast(isTemplate ? 'Agreement template saved.' : 'Agreement assigned to investor.', 'success');
           await renderOwnerAgreements(body);
         } catch (err) {
           E.showToast(err.message, 'error');
-          btn.disabled = false; btn.textContent = 'Save & Assign Agreement';
+          btn.disabled = false; btn.textContent = 'Save Agreement';
         }
       };
     };
