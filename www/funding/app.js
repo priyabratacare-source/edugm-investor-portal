@@ -292,10 +292,28 @@
         const pw2 = $('app-password-confirm').value;
         if (pw.length < 6) throw new Error('Password must be at least 6 characters.');
         if (pw !== pw2) throw new Error('Passwords do not match.');
-        const cred = await E.ctx.auth.createUserWithEmailAndPassword(email, pw);
-        authUser = cred.user;
+        try {
+          const cred = await E.ctx.auth.createUserWithEmailAndPassword(email, pw);
+          authUser = cred.user;
+          try { await authUser.sendEmailVerification(); } catch (_) {}
+        } catch (createErr) {
+          if (createErr && createErr.code === 'auth/email-already-in-use') {
+            try {
+              const signInCred = await E.ctx.auth.signInWithEmailAndPassword(email, pw);
+              authUser = signInCred.user;
+            } catch (_) {
+              throw new Error('This email already exists in the portal. Enter the existing account password to reuse it, or delete the old account in Firebase Auth.');
+            }
+          } else {
+            throw createErr;
+          }
+        }
         E.ctx.user = authUser;
-        try { await authUser.sendEmailVerification(); } catch (_) {}
+        if (!authUser.emailVerified) {
+          try { await authUser.reload(); } catch (_) {}
+          authUser = E.ctx.auth.currentUser || authUser;
+          E.ctx.user = authUser;
+        }
       } else if (!authUser.emailVerified) {
         await authUser.reload();
         authUser = E.ctx.auth.currentUser;
