@@ -1,0 +1,468 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {uid}
+    // Fields:
+    //   - uid: string (required, immutable, matches {uid})
+    //   - email: string (required, valid email)
+    //   - display_name: string (optional, 1..100 chars)
+    //   - role: string (required, enum: 'owner', 'board_member', 'investor', 'applicant', 'suspended')
+    //   - created_at: timestamp (optional, immutable)
+    //   - updated_at: timestamp (optional)
+    //
+    // Collection: invitations
+    // Document ID: {inviteId}
+    // Fields:
+    //   - email: string (required, valid email)
+    //   - role: string (required, enum: 'board_member', 'investor', 'applicant')
+    //   - status: string (required, enum: 'pending', 'accepted', 'revoked', 'expired')
+    //   - invited_by: string (required, uid)
+    //   - created_at: timestamp (optional, immutable)
+    //
+    // Collection: applications
+    // Document ID: {appId}
+    // Fields:
+    //   - applicant_uid: string (required, immutable on non-owner update)
+    //   - email: string (required, valid email)
+    //   - full_name: string (required, 1..120 chars)
+    //   - status: string (required, enum: 'pending', 'under_review', 'approved', 'rejected')
+    //   - amount_requested: number (optional, >= 0)
+    //   - notes: string (optional, <= 2000 chars)
+    //   - created_at: timestamp (optional, immutable)
+    //   - updated_at: timestamp (optional)
+    //
+    // Collection: investments
+    // Document ID: {invId}
+    // Fields:
+    //   - investor_uid: string (required, immutable)
+    //   - amount: number (required, > 0)
+    //   - shares: number (optional, >= 0)
+    //   - status: string (required, enum: 'active', 'pending', 'exited', 'cancelled')
+    //   - created_at: timestamp (optional, immutable)
+    //   - updated_at: timestamp (optional)
+    //
+    // Collection: agreements
+    // Document ID: {agrId}
+    // Fields:
+    //   - investor_uid: string (required, immutable)
+    //   - title: string (required, 1..200 chars)
+    //   - file_url: string (optional, valid URL)
+    //   - fast_sign_status: string (optional, enum: 'pending', 'signed', 'declined', 'verified')
+    //   - signed_file_url: string (optional, valid URL)
+    //   - verification_evidence: map or string (optional, <= 2000 chars if string)
+    //   - signed_at: timestamp (optional)
+    //   - created_at: timestamp (optional, immutable)
+    //
+    // Collection: notices
+    // Document ID: {noticeId}
+    // Fields:
+    //   - title: string (required, 1..200 chars)
+    //   - body: string (required, 1..10000 chars)
+    //   - target_uids: list (required, <= 500 items, strings)
+    //   - created_by: string (required, uid)
+    //   - created_at: timestamp (optional, immutable)
+    //
+    // Collection: messages
+    // Document ID: {msgId}
+    // Fields:
+    //   - investor_uid: string (required, immutable)
+    //   - sender_uid: string (required, immutable)
+    //   - body: string (required, 1..5000 chars)
+    //   - created_at: timestamp (optional, immutable)
+    //
+    // Collection: proposals
+    // Document ID: {propId}
+    // Fields:
+    //   - title: string (required, 1..200 chars)
+    //   - description: string (required, 1..10000 chars)
+    //   - status: string (required, enum: 'draft', 'open', 'closed', 'passed', 'rejected')
+    //   - created_by: string (required, uid)
+    //   - created_at: timestamp (optional, immutable)
+    //
+    // Subcollection: proposals/{propId}/votes/{uid}
+    // Fields:
+    //   - uid: string (required, matches {uid})
+    //   - choice: string (required, 1..100 chars)
+    //   - created_at: timestamp (optional)
+    //
+    // Collection: governance_elections
+    // Document ID: {elecId}
+    // Fields:
+    //   - title: string (required, 1..200 chars)
+    //   - description: string (optional, <= 10000 chars)
+    //   - status: string (required, enum: 'draft', 'open', 'closed')
+    //   - candidates: list (optional, <= 100 items)
+    //   - created_at: timestamp (optional, immutable)
+    //
+    // Subcollection: governance_elections/{elecId}/votes/{uid}
+    // Fields:
+    //   - uid: string (required, matches {uid})
+    //   - candidate_id: string (required, 1..100 chars)
+    //   - created_at: timestamp (optional)
+    //
+    // Collection: withdrawals
+    // Document ID: {wdId}
+    // Fields:
+    //   - investor_uid: string (required, immutable)
+    //   - amount: number (required, > 0)
+    //   - status: string (required, enum: 'pending', 'approved', 'rejected', 'processed')
+    //   - reason: string (optional, <= 1000 chars)
+    //   - created_at: timestamp (optional, immutable)
+    //   - updated_at: timestamp (optional)
+    //
+    // Collection: audit_logs
+    // Document ID: {logId}
+    // Fields:
+    //   - actor_uid: string (required, matches request.auth.uid)
+    //   - target_uid: string (optional, string)
+    //   - action: string (required, 1..120 chars)
+    //   - details: string or map (optional)
+    //   - created_at: timestamp (optional)
+    //
+    // Collection: portal_settings
+    // Document ID: {docId}
+    // Fields:
+    //   - Arbitrary configuration fields managed by Owner
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function getUserRole() {
+      return isAuthenticated() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : null;
+    }
+
+    function isPortalOwner() {
+      return isAuthenticated() && (
+        request.auth.token.role == 'owner' ||
+        getUserRole() == 'owner'
+      );
+    }
+
+    function isActiveShareholder() {
+      return isAuthenticated() && (
+        request.auth.token.role in ['owner', 'board_member', 'investor'] ||
+        getUserRole() in ['owner', 'board_member', 'investor']
+      );
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 2048 &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function validStringLength(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || validStringLength(data[field], minLen, maxLen);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'role']) &&
+        data.uid == uid &&
+        isValidEmail(data.email) &&
+        data.role in ['owner', 'board_member', 'investor', 'applicant', 'suspended'] &&
+        isValidOptionalString(data, 'display_name', 1, 100);
+    }
+
+    function isValidInvitation(data) {
+      return data.keys().hasAll(['email', 'role', 'status', 'invited_by']) &&
+        isValidEmail(data.email) &&
+        data.role in ['board_member', 'investor', 'applicant'] &&
+        data.status in ['pending', 'accepted', 'revoked', 'expired'] &&
+        validStringLength(data.invited_by, 1, 128);
+    }
+
+    function isValidApplication(data) {
+      return data.keys().hasAll(['applicant_uid', 'email', 'full_name', 'status']) &&
+        validStringLength(data.applicant_uid, 1, 128) &&
+        isValidEmail(data.email) &&
+        validStringLength(data.full_name, 1, 120) &&
+        data.status in ['pending', 'under_review', 'approved', 'rejected'] &&
+        (!('amount_requested' in data) || (data.amount_requested is number && data.amount_requested >= 0)) &&
+        isValidOptionalString(data, 'notes', 0, 2000);
+    }
+
+    function isValidInvestment(data) {
+      return data.keys().hasAll(['investor_uid', 'amount', 'status']) &&
+        validStringLength(data.investor_uid, 1, 128) &&
+        data.amount is number && data.amount > 0 &&
+        (!('shares' in data) || (data.shares is number && data.shares >= 0)) &&
+        data.status in ['active', 'pending', 'exited', 'cancelled'];
+    }
+
+    function isValidAgreement(data) {
+      return data.keys().hasAll(['investor_uid', 'title']) &&
+        validStringLength(data.investor_uid, 1, 128) &&
+        validStringLength(data.title, 1, 200) &&
+        (!('file_url' in data) || isValidUrl(data.file_url)) &&
+        (!('fast_sign_status' in data) || data.fast_sign_status in ['pending', 'signed', 'declined', 'verified']) &&
+        (!('signed_file_url' in data) || isValidUrl(data.signed_file_url)) &&
+        (!('verification_evidence' in data) ||
+          (data.verification_evidence is string && data.verification_evidence.size() <= 2000) ||
+          (data.verification_evidence is map && data.verification_evidence.size() <= 20)) &&
+        (!('signed_at' in data) || data.signed_at is timestamp);
+    }
+
+    function isValidNotice(data) {
+      return data.keys().hasAll(['title', 'body', 'target_uids', 'created_by']) &&
+        validStringLength(data.title, 1, 200) &&
+        validStringLength(data.body, 1, 10000) &&
+        data.target_uids is list && data.target_uids.size() <= 500 &&
+        validStringLength(data.created_by, 1, 128);
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['investor_uid', 'sender_uid', 'body']) &&
+        validStringLength(data.investor_uid, 1, 128) &&
+        validStringLength(data.sender_uid, 1, 128) &&
+        validStringLength(data.body, 1, 5000);
+    }
+
+    function isValidProposal(data) {
+      return data.keys().hasAll(['title', 'description', 'status', 'created_by']) &&
+        validStringLength(data.title, 1, 200) &&
+        validStringLength(data.description, 1, 10000) &&
+        data.status in ['draft', 'open', 'closed', 'passed', 'rejected'] &&
+        validStringLength(data.created_by, 1, 128);
+    }
+
+    function isValidProposalVote(data, uid) {
+      return data.keys().hasAll(['uid', 'choice']) &&
+        data.uid == uid &&
+        validStringLength(data.choice, 1, 100);
+    }
+
+    function isValidElection(data) {
+      return data.keys().hasAll(['title', 'status']) &&
+        validStringLength(data.title, 1, 200) &&
+        isValidOptionalString(data, 'description', 0, 10000) &&
+        data.status in ['draft', 'open', 'closed'] &&
+        (!('candidates' in data) || (data.candidates is list && data.candidates.size() <= 100));
+    }
+
+    function isValidElectionVote(data, uid) {
+      return data.keys().hasAll(['uid', 'candidate_id']) &&
+        data.uid == uid &&
+        validStringLength(data.candidate_id, 1, 100);
+    }
+
+    function isValidWithdrawal(data) {
+      return data.keys().hasAll(['investor_uid', 'amount', 'status']) &&
+        validStringLength(data.investor_uid, 1, 128) &&
+        data.amount is number && data.amount > 0 &&
+        data.status in ['pending', 'approved', 'rejected', 'processed'] &&
+        isValidOptionalString(data, 'reason', 0, 1000);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actor_uid', 'action']) &&
+        data.actor_uid == request.auth.uid &&
+        validStringLength(data.action, 1, 120) &&
+        isValidOptionalString(data, 'target_uid', 1, 128);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // users/{uid}: Investors/users can only read their own doc; Owner can read/write all.
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isPortalOwner();
+      allow create: if isPortalOwner() && isValidUser(request.resource.data, uid);
+      allow update: if isPortalOwner() && isValidUser(request.resource.data, uid) &&
+        areImmutableFieldsUnchanged(['uid', 'created_at']);
+      allow delete: if isPortalOwner();
+    }
+
+    // invitations/{inviteId}: Owner can read/write; anyone authenticated or with matching email can read.
+    match /invitations/{inviteId} {
+      allow read: if isAuthenticated() && (
+        isPortalOwner() ||
+        request.auth.token.email == resource.data.email ||
+        isAuthenticated()
+      );
+      allow create: if isPortalOwner() && isValidInvitation(request.resource.data);
+      allow update: if isPortalOwner() && isValidInvitation(request.resource.data) &&
+        areImmutableFieldsUnchanged(['created_at']);
+      allow delete: if isPortalOwner();
+    }
+
+    // applications/{appId}: Applicant/Investor can ONLY read/create their own; Owner can read/update all.
+    match /applications/{appId} {
+      allow read: if isPortalOwner() || (
+        isAuthenticated() && (
+          resource.data.applicant_uid == request.auth.uid ||
+          (request.auth.token.email != null && resource.data.email == request.auth.token.email)
+        )
+      );
+      allow create: if isAuthenticated() &&
+        isValidApplication(request.resource.data) &&
+        (
+          request.resource.data.applicant_uid == request.auth.uid ||
+          (request.auth.token.email != null && request.resource.data.email == request.auth.token.email)
+        ) &&
+        request.resource.data.status == 'pending';
+      allow update: if isPortalOwner() &&
+        isValidApplication(request.resource.data) &&
+        areImmutableFieldsUnchanged(['applicant_uid', 'created_at']);
+      allow delete: if false;
+    }
+
+    // investments/{invId}: Investor can ONLY read their own; Owner can read/write all.
+    match /investments/{invId} {
+      allow read: if isPortalOwner() || (isAuthenticated() && resource.data.investor_uid == request.auth.uid);
+      allow create: if isPortalOwner() && isValidInvestment(request.resource.data);
+      allow update: if isPortalOwner() && isValidInvestment(request.resource.data) &&
+        areImmutableFieldsUnchanged(['investor_uid', 'created_at']);
+      allow delete: if isPortalOwner();
+    }
+
+    // agreements/{agrId}: Investor can read their own and update signature fields; Owner can read/write all.
+    match /agreements/{agrId} {
+      allow read: if isPortalOwner() || (isAuthenticated() && resource.data.investor_uid == request.auth.uid);
+      allow create: if isPortalOwner() && isValidAgreement(request.resource.data);
+      allow update: if isValidAgreement(request.resource.data) && (
+        (isPortalOwner() && areImmutableFieldsUnchanged(['investor_uid', 'created_at'])) ||
+        (
+          isAuthenticated() &&
+          resource.data.investor_uid == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['fast_sign_status', 'signed_file_url', 'verification_evidence', 'signed_at'])
+        )
+      );
+      allow delete: if isPortalOwner();
+    }
+
+    // notices/{noticeId}: Owner can read/write; active investors/board_members can read if target_uids is empty or includes uid.
+    match /notices/{noticeId} {
+      allow read: if isPortalOwner() || (
+        isActiveShareholder() && (
+          resource.data.target_uids.size() == 0 ||
+          request.auth.uid in resource.data.target_uids
+        )
+      );
+      allow create: if isPortalOwner() && isValidNotice(request.resource.data);
+      allow update: if isPortalOwner() && isValidNotice(request.resource.data) &&
+        areImmutableFieldsUnchanged(['created_at']);
+      allow delete: if isPortalOwner();
+    }
+
+    // messages/{msgId}: Only investor_uid == request.auth.uid or Owner can read/create.
+    match /messages/{msgId} {
+      allow read: if isPortalOwner() || (isAuthenticated() && resource.data.investor_uid == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isValidMessage(request.resource.data) &&
+        (isPortalOwner() || (
+          request.resource.data.investor_uid == request.auth.uid &&
+          request.resource.data.sender_uid == request.auth.uid
+        ));
+      allow update, delete: if false;
+    }
+
+    // proposals/{propId} and proposals/{propId}/votes/{uid}
+    match /proposals/{propId} {
+      allow read: if isActiveShareholder();
+      allow create: if isPortalOwner() && isValidProposal(request.resource.data);
+      allow update: if isPortalOwner() && isValidProposal(request.resource.data) &&
+        areImmutableFieldsUnchanged(['created_at']);
+      allow delete: if isPortalOwner();
+
+      match /votes/{uid} {
+        allow read: if isActiveShareholder();
+        allow create: if isActiveShareholder() &&
+          isOwner(uid) &&
+          isValidProposalVote(request.resource.data, uid);
+        allow update, delete: if false;
+      }
+    }
+
+    // governance_elections/{elecId} and governance_elections/{elecId}/votes/{uid}
+    match /governance_elections/{elecId} {
+      allow read: if isActiveShareholder();
+      allow create: if isPortalOwner() && isValidElection(request.resource.data);
+      allow update: if isPortalOwner() && isValidElection(request.resource.data) &&
+        areImmutableFieldsUnchanged(['created_at']);
+      allow delete: if isPortalOwner();
+
+      match /votes/{uid} {
+        allow read: if isActiveShareholder();
+        allow create: if isActiveShareholder() &&
+          isOwner(uid) &&
+          isValidElectionVote(request.resource.data, uid);
+        allow update, delete: if false;
+      }
+    }
+
+    // withdrawals/{wdId}: Investor can read/create their own; Owner can read/update all.
+    match /withdrawals/{wdId} {
+      allow read: if isPortalOwner() || (isAuthenticated() && resource.data.investor_uid == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isValidWithdrawal(request.resource.data) &&
+        request.resource.data.investor_uid == request.auth.uid &&
+        request.resource.data.status == 'pending';
+      allow update: if isPortalOwner() &&
+        isValidWithdrawal(request.resource.data) &&
+        areImmutableFieldsUnchanged(['investor_uid', 'created_at']);
+      allow delete: if false;
+    }
+
+    // audit_logs/{logId}: Append-only. Owner can read all; users can read logs where actor_uid or target_uid matches.
+    match /audit_logs/{logId} {
+      allow read: if isPortalOwner() || (
+        isAuthenticated() && (
+          resource.data.actor_uid == request.auth.uid ||
+          resource.data.target_uid == request.auth.uid
+        )
+      );
+      allow create: if isAuthenticated() && isValidAuditLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // portal_settings/{docId}: Active shareholders/Owner can read; only Owner can write.
+    match /portal_settings/{docId} {
+      allow read: if isActiveShareholder();
+      allow write: if isPortalOwner();
+    }
+
+    // Default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

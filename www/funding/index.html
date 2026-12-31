@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EduGM – Investor Management &amp; Shareholder Governance Portal</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Toast notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Auth View -->
+  <div id="auth-view" class="auth-wrapper">
+    <div class="auth-card">
+      <div class="brand mb-2">
+        <div class="brand-mark">EG</div>
+        <span>EduGM Investor Portal</span>
+      </div>
+      <p class="text-muted mb-2">Secure shareholder governance, verified investments, and agreement signing.</p>
+      <div id="auth-error" class="badge badge-red hidden mb-2" style="width:100%; border-radius:8px; padding:0.625rem;"></div>
+      <form id="login-form" class="flex" style="flex-direction:column; gap:0.875rem;">
+        <div class="form-group">
+          <label for="login-email">Email Address</label>
+          <input id="login-email" type="email" class="form-control" required placeholder="investor@example.com" />
+        </div>
+        <div class="form-group">
+          <label for="login-password">Password</label>
+          <input id="login-password" type="password" class="form-control" required placeholder="••••••••" />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;">Sign In</button>
+      </form>
+      <div class="mt-2">
+        <button id="google-signin-btn" type="button" class="btn btn-secondary" style="width:100%;">Continue with Google</button>
+      </div>
+      <p class="text-muted mt-3" style="text-align:center; font-size:0.8rem;">
+        Access is restricted to invited applicants, verified investors, and the EduGM Owner.
+      </p>
+    </div>
+  </div>
+
+  <!-- Public / Invited Investor Application Form -->
+  <div id="application-view" class="auth-wrapper hidden">
+    <div class="apply-card">
+      <div class="flex items-center justify-between mb-2">
+        <div class="brand">
+          <div class="brand-mark">EG</div>
+          <span>EduGM Investor Application</span>
+        </div>
+        <span id="invite-badge" class="badge badge-blue">Invitation Verified</span>
+      </div>
+      <p class="text-muted mb-2">
+        Submitting this application does not grant investor access or ownership privileges. All applications undergo Owner investigation and payment verification.
+      </p>
+      <form id="investor-application-form" class="mt-2">
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="app-full-name">Full Name *</label>
+            <input id="app-full-name" type="text" class="form-control" required />
+          </div>
+          <div class="form-group">
+            <label for="app-email">Email Address *</label>
+            <input id="app-email" type="email" class="form-control" required />
+          </div>
+          <div class="form-group">
+            <label for="app-mobile">Mobile Number *</label>
+            <input id="app-mobile" type="tel" class="form-control" required />
+          </div>
+          <div class="form-group">
+            <label for="app-occupation">Occupation *</label>
+            <input id="app-occupation" type="text" class="form-control" required />
+          </div>
+          <div class="form-group">
+            <label for="app-org">Organisation (Optional)</label>
+            <input id="app-org" type="text" class="form-control" />
+          </div>
+          <div class="form-group">
+            <label for="app-amount">Proposed Investment Amount (INR) *</label>
+            <input id="app-amount" type="number" min="1000" step="100" class="form-control" required />
+          </div>
+          <div class="form-group">
+            <label for="app-category">Investment Category *</label>
+            <select id="app-category" class="form-control" required>
+              <option value="Equity">Equity</option>
+              <option value="Loan">Loan</option>
+              <option value="Donation">Donation</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="app-doc">Identity / Document Upload (PDF/Image)</label>
+            <input id="app-doc" type="file" class="form-control" accept=".pdf,.png,.jpg,.jpeg" />
+          </div>
+        </div>
+        <div class="form-group mt-2">
+          <label for="app-address">Residential / Business Address *</label>
+          <textarea id="app-address" rows="2" class="form-control" required></textarea>
+        </div>
+        <div class="form-group mt-2">
+          <label for="app-source">Source of Investment Funds Declaration *</label>
+          <textarea id="app-source" rows="2" class="form-control" required placeholder="Declare the lawful source of funds"></textarea>
+        </div>
+        <div class="form-group mt-2">
+          <label for="app-purpose">Investment Purpose *</label>
+          <textarea id="app-purpose" rows="2" class="form-control" required></textarea>
+        </div>
+        <div class="form-group mt-2">
+          <label for="app-additional">Additional Information</label>
+          <textarea id="app-additional" rows="2" class="form-control"></textarea>
+        </div>
+        <div class="flex items-center gap-2 mt-2">
+          <input id="app-terms" type="checkbox" required />
+          <label for="app-terms" style="font-size:0.875rem;">I accept the EduGM Investor Application Terms &amp; Conditions and consent to verification.</label>
+        </div>
+        <div class="flex items-center justify-between mt-3">
+          <button type="button" id="back-to-login-btn" class="btn btn-secondary">Back to Sign In</button>
+          <button type="submit" class="btn btn-primary">Submit Application</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main Authenticated Portal -->
+  <div id="portal-view" class="app-shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <div class="brand-mark">EG</div>
+          <span>EduGM Portal</span>
+        </div>
+      </div>
+      <nav id="sidebar-nav" class="sidebar-nav"></nav>
+      <div class="sidebar-footer">
+        <div id="user-badge-name" style="font-weight:600; font-size:0.875rem;"></div>
+        <div id="user-badge-role" class="text-muted" style="font-size:0.75rem;"></div>
+        <button id="logout-btn" class="btn btn-secondary btn-sm mt-2" style="width:100%;">Sign Out</button>
+      </div>
+    </aside>
+
+    <div class="main-content">
+      <header class="topbar">
+        <div class="flex items-center gap-2">
+          <button id="mobile-menu-btn" class="mobile-menu-btn" type="button">☰</button>
+          <h1 id="page-title" style="font-size:1.125rem; font-weight:700; color:var(--dark-blue);">Dashboard</h1>
+        </div>
+        <div id="topbar-status"></div>
+      </header>
+      <main id="page-body" class="page-body"></main>
+    </div>
+  </div>
+
+  <!-- Reusable Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="flex items-center justify-between mb-2">
+        <h3 id="modal-title" style="font-size:1.0625rem; font-weight:700; color:var(--dark-blue);"></h3>
+        <button id="modal-close-btn" class="btn btn-secondary btn-sm" type="button">✕</button>
+      </div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Firebase SDKs (Compat for clean static GitHub Pages deployment) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
