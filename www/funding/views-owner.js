@@ -76,11 +76,11 @@
         <div class="card">
           <div class="card-header"><h3>Quick Actions</h3></div>
           <div class="form-grid" style="grid-template-columns:1fr 1fr;">
-            <button class="btn btn-primary" onclick="EduGM.navigate('applications')">+ Invite Investor</button>
-            <button class="btn btn-soft" onclick="EduGM.navigate('agreements')">Upload Agreement</button>
+            <button class="btn btn-primary" id="ov-direct-add-btn">+ Add Investor Directly</button>
+            <button class="btn btn-soft" onclick="EduGM.navigate('applications')">+ Invite Investor</button>
+            <button class="btn btn-secondary" onclick="EduGM.navigate('agreements')">Upload Agreement</button>
             <button class="btn btn-secondary" onclick="EduGM.navigate('notices')">Send Notice</button>
             <button class="btn btn-secondary" onclick="EduGM.navigate('voting')">Open Governance</button>
-            <button class="btn btn-secondary" onclick="EduGM.navigate('investments')">View Ledger</button>
             <button class="btn btn-secondary" onclick="EduGM.navigate('security')">Security Controls</button>
           </div>
         </div>
@@ -99,6 +99,8 @@
         </div>
       </div>
     `;
+    const ovAddBtn = document.getElementById('ov-direct-add-btn');
+    if (ovAddBtn) ovAddBtn.onclick = () => openDirectAddInvestorModal(() => renderOwnerOverview(body));
   }
 
   // 2. INVITATIONS & APPLICATIONS PIPELINE
@@ -118,7 +120,10 @@
           <button class="subtab-btn ${appSubtab === 'applications' ? 'active' : ''}" data-apps-tab="applications">Applications (${apps.length})</button>
           <button class="subtab-btn ${appSubtab === 'invitations' ? 'active' : ''}" data-apps-tab="invitations">Invitations (${invites.length})</button>
         </div>
-        <button id="btn-new-invite" class="btn btn-primary">+ Create Investor Invitation</button>
+        <div class="flex flex-wrap gap-1">
+          <button id="btn-direct-investor" class="btn btn-soft">+ Add Investor Directly</button>
+          <button id="btn-new-invite" class="btn btn-primary">+ Create Investor Invitation</button>
+        </div>
       </div>
       <div id="apps-panel"></div>
     `;
@@ -127,6 +132,7 @@
       btn.onclick = () => { appSubtab = btn.dataset.appsTab; renderOwnerApplications(body); };
     });
     document.getElementById('btn-new-invite').onclick = () => openCreateInviteModal(body);
+    document.getElementById('btn-direct-investor').onclick = () => openDirectAddInvestorModal(() => renderOwnerApplications(body));
 
     const panel = document.getElementById('apps-panel');
     if (appSubtab === 'invitations') {
@@ -264,6 +270,233 @@
           <button type="button" class="btn btn-secondary" onclick="EduGM.closeModal()">Done</button>
         </div>
       `, 'narrow');
+    };
+  }
+
+  async function openDirectAddInvestorModal(onDone) {
+    const db = E.ctx.db;
+    const shSnap = await db.collection('shareholders_public').get();
+    const summary = E.computeShareholdingSummary(
+      E.ctx.profile.share_percentage,
+      shSnap.docs.map(d => ({ uid: d.id, ...d.data() })),
+      [],
+      E.ctx.settings
+    );
+    const minCand = Math.max(25, Number(E.ctx.settings?.owner_candidate_min_share_pct ?? 25));
+
+    E.openModal('Add Investor Directly', `
+      <div class="alert alert-blue mb-2 text-xs">
+        Creates the investor's Firebase Auth login, verified profile, cap-table entry, and permanent ledger record without signing you out. Remaining Investor Pool: <strong>${summary.remainingPoolPct.toFixed(2)}% / ${summary.investorPoolMaxPct}%</strong>.
+      </div>
+      <div id="di-error" class="alert alert-red hidden mb-2 text-sm"></div>
+      <form id="direct-inv-form" class="flex flex-col gap-2">
+        <div class="form-grid">
+          <div class="form-group"><label>Full Name *</label><input id="di-name" class="form-control" required maxlength="120" /></div>
+          <div class="form-group"><label>Email Address *</label><input id="di-email" type="email" class="form-control" required maxlength="254" /></div>
+          <div class="form-group"><label>Initial Password (min 6 chars) *</label><input id="di-pw" type="password" class="form-control" required minlength="6" placeholder="Set login password" /></div>
+          <div class="form-group"><label>Organisation (Optional)</label><input id="di-org" class="form-control" maxlength="200" /></div>
+        </div>
+        <div class="form-grid">
+          <div class="form-group"><label>Investing Amount (INR) *</label><input id="di-amt" type="number" min="1" step="0.01" class="form-control" required /></div>
+          <div class="form-group"><label>Category *</label>
+            <select id="di-cat" class="form-control">
+              <option value="Equity">Equity</option>
+              <option value="Loan">Loan</option>
+              <option value="Donation">Donation</option>
+            </select>
+          </div>
+          <div class="form-group"><label>Assigned Equity % (Max ${summary.remainingPoolPct.toFixed(2)}%)</label><input id="di-eq" type="number" min="0" max="100" step="0.01" class="form-control" value="0" /></div>
+          <div class="form-group"><label>Portal Role</label>
+            <select id="di-role" class="form-control">
+              <option value="investor">Investor</option>
+              <option value="board_member">Board Member</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group"><label>Source of Investment Funds *</label><textarea id="di-source" class="form-control" rows="2" required maxlength="800" placeholder="e.g., Business income, personal savings, bank transfer source…"></textarea></div>
+        <div class="form-grid">
+          <div class="form-group"><label>Payment / Receipt Reference *</label><input id="di-ref" class="form-control" required minlength="3" maxlength="128" placeholder="UTR / Bank Ref / Receipt ID" /></div>
+          <div class="form-group"><label>Payment Method</label><input id="di-method" class="form-control" maxlength="80" placeholder="NEFT / RTGS / UPI / Cash" /></div>
+          <div class="form-group"><label>Payment Date</label><input id="di-date" type="date" class="form-control" value="${new Date().toISOString().slice(0, 10)}" /></div>
+        </div>
+        <div class="form-grid">
+          <div class="form-group"><label>Mobile (Optional)</label><input id="di-mobile" class="form-control" maxlength="30" /></div>
+          <div class="form-group"><label>Occupation (Optional)</label><input id="di-occ" class="form-control" maxlength="120" /></div>
+        </div>
+        <div class="form-group"><label>Address (Optional)</label><input id="di-addr" class="form-control" maxlength="500" /></div>
+        <label class="flex items-start gap-2 text-sm font-semibold mt-1">
+          <input id="di-verified" type="checkbox" required style="margin-top:0.2rem;" /> I confirm the payment and source of funds are verified, and approve activating this account now.
+        </label>
+        <div class="flex justify-end gap-2 mt-2">
+          <button type="button" class="btn btn-secondary" onclick="EduGM.closeModal()">Cancel</button>
+          <button id="di-submit" type="submit" class="btn btn-primary">Create &amp; Activate Investor</button>
+        </div>
+      </form>
+    `, 'wide');
+
+    const amtInput = document.getElementById('di-amt');
+    const catSelect = document.getElementById('di-cat');
+    const eqInput = document.getElementById('di-eq');
+    const syncSuggestedEquity = () => {
+      if (catSelect.value !== 'Equity') {
+        eqInput.value = '0';
+        eqInput.disabled = true;
+      } else {
+        eqInput.disabled = false;
+        const suggested = E.calculateImpliedEquityPct(Number(amtInput.value || 0), summary.equityFundingTargetInr, summary.investorPoolMaxPct);
+        eqInput.value = String(Math.min(summary.remainingPoolPct, suggested));
+      }
+    };
+    amtInput.oninput = syncSuggestedEquity;
+    catSelect.onchange = syncSuggestedEquity;
+
+    document.getElementById('direct-inv-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById('di-error');
+      errBox.classList.add('hidden');
+      const submitBtn = document.getElementById('di-submit');
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Creating Account…';
+
+      try {
+        const name = document.getElementById('di-name').value.trim().slice(0, 120);
+        const email = document.getElementById('di-email').value.trim().toLowerCase();
+        const password = document.getElementById('di-pw').value;
+        const org = document.getElementById('di-org').value.trim().slice(0, 200);
+        const amt = Number(amtInput.value || 0);
+        const cat = catSelect.value;
+        const eq = cat === 'Equity' ? Number(eqInput.value || 0) : 0;
+        const role = document.getElementById('di-role').value;
+        const source = document.getElementById('di-source').value.trim();
+        const payRef = document.getElementById('di-ref').value.trim();
+        const payMethod = document.getElementById('di-method').value.trim().slice(0, 80);
+        const payDate = document.getElementById('di-date').value;
+        const mobile = document.getElementById('di-mobile').value.trim().slice(0, 30);
+        const occ = document.getElementById('di-occ').value.trim().slice(0, 120);
+        const addr = document.getElementById('di-addr').value.trim().slice(0, 500);
+
+        if (password.length < 6) throw new Error('Password must be at least 6 characters.');
+        if (amt <= 0) throw new Error('Investing amount must be greater than zero.');
+        if (payRef.length < 3) throw new Error('Payment / receipt reference must be at least 3 characters.');
+        if (source.length < 3) throw new Error('Please enter the source of investment funds.');
+        if (cat === 'Equity' && eq > 0) {
+          const check = E.validateShareAllocation(summary.allocatedInvestorPct, 0, eq, summary.investorPoolMaxPct);
+          if (!check.ok) throw new Error(check.error);
+        }
+
+        // Provision Auth user via a secondary Firebase App so the Owner session stays signed in.
+        const secName = 'edugm-owner-provision';
+        const secApp = firebase.apps.find(a => a.name === secName) || firebase.initializeApp(E.ctx.config.firebase, secName);
+        const secAuth = secApp.auth();
+        await secAuth.setPersistence(firebase.auth.Auth.Persistence.NONE);
+
+        let newUid = '';
+        try {
+          const cred = await secAuth.createUserWithEmailAndPassword(email, password);
+          newUid = cred.user.uid;
+          try { await cred.user.sendEmailVerification(); } catch (_) {}
+        } finally {
+          try { await secAuth.signOut(); } catch (_) {}
+        }
+
+        const nowTs = firebase.firestore.FieldValue.serverTimestamp();
+        // Batch 1: create users/{uid} and shareholders_public/{uid} first so exists(userDocPath(uid)) passes for investments/share_allocations.
+        const batch1 = db.batch();
+        batch1.set(db.collection('users').doc(newUid), {
+          uid: newUid,
+          email,
+          full_name: name,
+          display_name: name,
+          mobile,
+          occupation: occ,
+          organisation: org,
+          address: addr,
+          role,
+          account_status: 'active',
+          share_percentage: eq,
+          verified_investment_inr: amt,
+          can_invest: true,
+          can_withdraw: true,
+          can_vote: true,
+          can_create_proposals: true,
+          frozen_investments: false,
+          frozen_withdrawals: false,
+          notes: `Direct Owner addition. Source of funds: ${source}`.slice(0, 2000),
+          activated_at: nowTs,
+          created_at: nowTs,
+          updated_at: nowTs
+        });
+        batch1.set(db.collection('shareholders_public').doc(newUid), {
+          uid: newUid,
+          display_name: name,
+          role,
+          share_percentage: eq,
+          account_status: 'active',
+          eligible_owner_candidate: eq >= minCand,
+          updated_at: nowTs
+        });
+        await batch1.commit();
+
+        // Batch 2: permanent investment ledger and share allocation history.
+        const batch2 = db.batch();
+        batch2.set(db.collection('investments').doc(), {
+          investor_uid: newUid,
+          investor_name: name,
+          category: cat,
+          entry_type: 'investment',
+          amount_inr: amt,
+          equity_pct: eq,
+          payment_ref: payRef,
+          payment_method: payMethod,
+          payment_date: payDate,
+          reason: `Direct Owner addition — Source: ${source}`.slice(0, 1000),
+          status: 'Investment Verified',
+          verified_by: E.ctx.user.uid,
+          created_at: nowTs,
+          updated_at: nowTs
+        });
+        if (eq > 0) {
+          batch2.set(db.collection('share_allocations').doc(), {
+            target_uid: newUid,
+            target_name: name,
+            previous_share_pct: 0,
+            new_share_pct: eq,
+            delta_pct: eq,
+            change_type: 'equity_allocation',
+            reason: `Direct Owner addition (Ref: ${payRef}, Source: ${source})`.slice(0, 1000),
+            equity_funding_target_inr: summary.equityFundingTargetInr,
+            actor_uid: E.ctx.user.uid,
+            created_at: nowTs
+          });
+        }
+        await batch2.commit();
+
+        await E.logAudit('INVESTOR_DIRECTLY_ADDED', 'applications', newUid, {
+          category: cat, amount_inr: amt, equity_pct: eq, payment_ref: payRef, organisation: org
+        });
+
+        E.closeModal();
+        E.showToast(`Investor ${name} created & activated.`, 'success');
+        if (onDone) await onDone();
+
+        E.openModal('Investor Added & Activated', `
+          <div class="alert alert-green mb-2">Created Auth login, profile, and verified investment record for <strong>${E.escapeHtml(name)}</strong> (${E.escapeHtml(email)}).</div>
+          <p class="text-sm text-muted">Share these login details securely (deliver the password separately via a private channel, or tell them to use Forgot Password):</p>
+          <textarea class="form-control mono mt-2" rows="6" readonly onclick="this.select()">EduGM Investor Portal – Account Activated
+Portal URL: ${window.location.origin}${window.location.pathname}
+Login Email: ${email}
+Organisation: ${org || '—'}
+Verified Investment: ${E.formatINR(amt)} (${cat})
+Assigned Equity: ${eq.toFixed(2)}%
+Reference: ${payRef}</textarea>
+          <div class="flex justify-end mt-3"><button type="button" class="btn btn-primary" onclick="EduGM.closeModal()">Done</button></div>
+        `, 'narrow');
+      } catch (err) {
+        errBox.textContent = E.getFriendlyAuthError(err);
+        errBox.classList.remove('hidden');
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Create & Activate Investor';
+      }
     };
   }
 
@@ -490,7 +723,7 @@ Sign in with the password you created during application, or click "Forgot Passw
       </div>
 
       <div class="card mb-2">
-        <div class="card-header"><h3>Shareholder Cap Table</h3></div>
+        <div class="card-header"><h3>Shareholder Cap Table</h3><button id="sh-direct-add-btn" class="btn btn-primary btn-sm">+ Add Investor Directly</button></div>
         <div class="table-wrap" style="border:none; box-shadow:none;">
           <table>
             <thead><tr><th>Member</th><th>Role</th><th>Verified Invested</th><th>Equity Share</th><th>Implied @ Target</th><th>Status</th><th>Action</th></tr></thead>
@@ -530,6 +763,9 @@ Sign in with the password you created during application, or click "Forgot Passw
         </div>
       </div>
     `;
+
+    const shAddBtn = document.getElementById('sh-direct-add-btn');
+    if (shAddBtn) shAddBtn.onclick = () => openDirectAddInvestorModal(() => renderShareholding(body));
 
     const ofsForm = document.getElementById('owner-first-share-form');
     if (ofsForm) {
