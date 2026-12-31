@@ -5,12 +5,12 @@ window.EDUGM_CONFIG = {
   // Firebase Web App Configuration (edugm-unitools-donations)
   // Replace apiKey and appId with your Firebase Console Web App values if needed.
   firebase: {
-    apiKey: "REPLACE_WITH_FIREBASE_WEB_API_KEY",
+    apiKey: "AIzaSyDsQLCOXUOFnAxiQ95nDDBkqtn-7_a7tPs",
     authDomain: "edugm-unitools-donations.firebaseapp.com",
     projectId: "edugm-unitools-donations",
     storageBucket: "edugm-unitools-donations.firebasestorage.app",
     messagingSenderId: "359466843038",
-    appId: "REPLACE_WITH_FIREBASE_WEB_APP_ID"
+    appId: "1:359466843038:web:edugm-investor-portal"
   },
 
   // CodeBihin Intra Fast Sign Configuration

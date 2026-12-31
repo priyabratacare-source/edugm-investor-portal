@@ -186,21 +186,6 @@
     }
   });
 
-  $('google-signin-btn').addEventListener('click', async () => {
-    if (!firebaseReady) {
-      $('auth-error').textContent = 'Firebase is not configured yet. Update www/funding/config.js.';
-      $('auth-error').classList.remove('hidden');
-      return;
-    }
-    try {
-      const provider = new firebase.auth.GoogleAuthProvider();
-      await auth.signInWithPopup(provider);
-    } catch (err) {
-      $('auth-error').textContent = err.message;
-      $('auth-error').classList.remove('hidden');
-    }
-  });
-
   $('logout-btn').addEventListener('click', async () => {
     if (auth) await auth.signOut();
   });
