@@ -282,12 +282,21 @@
     submitBtn.disabled = true;
     submitBtn.textContent = 'Submitting Application…';
     isSubmittingApplication = true;
+    let debugStep = 'init';
+    let tokenEmailVerified = null;
+    let liveInviteStatus = activeInviteData ? activeInviteData.status : 'unknown';
 
     try {
+      if (!inviteToken) {
+        throw new Error('Missing invitation token. Please open the exact invitation link sent by the EduGM Owner.');
+      }
       const email = $('app-email').value.trim().toLowerCase();
-      const fullName = $('app-full-name').value.trim();
+      const fullName = $('app-full-name').value.trim().slice(0, 120);
       let authUser = E.ctx.user;
+      let justVerifiedOrSignedIn = false;
+
       if (!authUser) {
+        debugStep = 'auth-signup-or-signin';
         const pw = $('app-password').value;
         const pw2 = $('app-password-confirm').value;
         if (pw.length < 6) throw new Error('Password must be at least 6 characters.');
@@ -309,20 +318,22 @@
           }
         }
         E.ctx.user = authUser;
-        if (!authUser.emailVerified) {
-          try { await authUser.reload(); } catch (_) {}
-          authUser = E.ctx.auth.currentUser || authUser;
-          E.ctx.user = authUser;
-        }
-      } else if (!authUser.emailVerified) {
-        await authUser.reload();
-        authUser = E.ctx.auth.currentUser;
-        E.ctx.user = authUser;
+        justVerifiedOrSignedIn = true;
       }
 
-      if (!authUser.emailVerified) {
-        try { await authUser.getIdToken(true); } catch (_) {}
-        errBox.textContent = `Verification email sent to ${email}. Please click the link in your inbox, then press "Submit Application" again to finalize securely.`;
+      debugStep = 'check-email-verified';
+      await authUser.reload();
+      authUser = E.ctx.auth.currentUser || authUser;
+      E.ctx.user = authUser;
+
+      const tokenRes = await authUser.getIdTokenResult(true);
+      tokenEmailVerified = Boolean(tokenRes && tokenRes.claims && tokenRes.claims.email_verified === true);
+
+      if (!authUser.emailVerified || !tokenEmailVerified) {
+        if (justVerifiedOrSignedIn && !authUser.emailVerified) {
+          try { await authUser.sendEmailVerification(); } catch (_) {}
+        }
+        errBox.textContent = `Verification email pending for ${email} (email_verified=${tokenEmailVerified}). Click the verification link in your inbox, wait 2–3 seconds, then press "Submit Application" again.`;
         errBox.classList.remove('hidden');
         submitBtn.disabled = false;
         submitBtn.textContent = 'I Verified My Email — Submit Application';
@@ -330,16 +341,39 @@
         return;
       }
 
-      try { await authUser.getIdToken(true); } catch (_) {}
       if (activeInviteData && String(activeInviteData.email || '').trim().toLowerCase() !== email) {
         throw new Error(`This invitation is locked to ${activeInviteData.email}.`);
       }
       if (authUser && String(authUser.email || '').trim().toLowerCase() !== email) {
         throw new Error(`You are signed in as ${authUser.email}, which does not match ${email}. Sign out and try again.`);
       }
+
+      // Force Firestore WebChannel to drop any stale unverified JWT cached from before email verification.
+      debugStep = 'refresh-firestore-token';
+      try {
+        await E.ctx.db.disableNetwork();
+        await E.ctx.db.enableNetwork();
+      } catch (_) {}
+
+      debugStep = 'verify-invite-live';
+      const invSnap = await E.ctx.db.collection('invitations').doc(inviteToken).get();
+      if (!invSnap.exists) {
+        throw new Error('This invitation no longer exists. Ask the Owner for a fresh invitation link.');
+      }
+      const invLive = invSnap.data();
+      liveInviteStatus = invLive.status || 'unknown';
+      if (liveInviteStatus !== 'Invitation Sent') {
+        throw new Error(`This invitation cannot be submitted (current status: "${liveInviteStatus}"). Ask the Owner for a fresh invitation link.`);
+      }
+      if (String(invLive.email || '').trim().toLowerCase() !== email) {
+        throw new Error(`Invitation email (${invLive.email}) does not match signed-in email (${email}).`);
+      }
+
       const uid = authUser.uid;
+      debugStep = 'read-user-doc';
       const existingUserDoc = await E.ctx.db.collection('users').doc(uid).get();
       if (!existingUserDoc.exists) {
+        debugStep = 'create-user-doc';
         await E.ctx.db.collection('users').doc(uid).set({
           uid, email, full_name: fullName, display_name: fullName,
           role: 'applicant', account_status: 'pending',
@@ -354,29 +388,31 @@
       let docName = '';
       const file = $('app-doc').files[0];
       if (file) {
+        debugStep = 'upload-kyc-file';
         const uploaded = await E.uploadFile(`applications/${uid}`, file);
         docUrl = uploaded.url;
         docName = uploaded.name;
       }
 
+      debugStep = 'submit-application-batch';
       const batch = E.ctx.db.batch();
       const appRef = E.ctx.db.collection('applications').doc();
       batch.set(appRef, {
-        invite_token: inviteToken || '',
+        invite_token: inviteToken,
         applicant_uid: uid,
         full_name: fullName,
         email,
-        mobile: $('app-mobile').value.trim(),
-        occupation: $('app-occupation').value.trim(),
-        organisation: $('app-org').value.trim(),
+        mobile: $('app-mobile').value.trim().slice(0, 30),
+        occupation: $('app-occupation').value.trim().slice(0, 120),
+        organisation: $('app-org').value.trim().slice(0, 200),
         proposed_amount_inr: Number($('app-amount').value),
         category: $('app-category').value,
-        address: $('app-address').value.trim(),
-        source_of_funds: $('app-source').value.trim(),
-        purpose: $('app-purpose').value.trim(),
-        additional_info: $('app-additional').value.trim(),
+        address: $('app-address').value.trim().slice(0, 500),
+        source_of_funds: $('app-source').value.trim().slice(0, 1000),
+        purpose: $('app-purpose').value.trim().slice(0, 2000),
+        additional_info: $('app-additional').value.trim().slice(0, 3000),
         document_url: docUrl,
-        document_name: docName,
+        document_name: docName.slice(0, 255),
         terms_accepted: $('app-terms').checked,
         status: 'Application Submitted',
         payment_verified: false,
@@ -384,14 +420,12 @@
         created_at: firebase.firestore.FieldValue.serverTimestamp(),
         updated_at: firebase.firestore.FieldValue.serverTimestamp()
       });
-      if (inviteToken) {
-        batch.update(E.ctx.db.collection('invitations').doc(inviteToken), {
-          status: 'Application Submitted',
-          applicant_uid: uid,
-          application_id: appRef.id,
-          submitted_at: firebase.firestore.FieldValue.serverTimestamp()
-        });
-      }
+      batch.update(E.ctx.db.collection('invitations').doc(inviteToken), {
+        status: 'Application Submitted',
+        applicant_uid: uid,
+        application_id: appRef.id,
+        submitted_at: firebase.firestore.FieldValue.serverTimestamp()
+      });
       await batch.commit();
 
       await E.logAudit('APPLICATION_SUBMITTED', 'applications', uid, { application_id: appRef.id, category: $('app-category').value });
@@ -403,9 +437,10 @@
     } catch (err) {
       isSubmittingApplication = false;
       const baseMsg = E.getFriendlyAuthError(err);
+      const signedEmail = E.ctx.user ? E.ctx.user.email : 'none';
       errBox.textContent = (err && err.code === 'permission-denied')
-        ? `Permission denied while submitting. Confirm: (1) you are signed in with the exact invited email (${activeInviteData?.email || ''}), (2) that email is verified via the inbox link, and (3) the invitation is still "Invitation Sent".`
-        : baseMsg;
+        ? `Permission denied at step "${debugStep}": ${err.message} (signed_in=${signedEmail}, email_verified=${tokenEmailVerified}, invite=${inviteToken || 'none'}, invite_status=${liveInviteStatus}).`
+        : `[${debugStep}] ${baseMsg}`;
       errBox.classList.remove('hidden');
       submitBtn.disabled = false;
       submitBtn.textContent = 'Submit Application';
