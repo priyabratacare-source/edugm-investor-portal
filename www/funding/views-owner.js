@@ -285,7 +285,7 @@
     E.openModal(`Application Review: ${a.full_name}`, `
       ${E.renderStatusStepper(a.status)}
       <div class="kv-grid mb-2">
-        <div><div class="kv-label">Email</div><div class="kv-val">${E.escapeHtml(a.email)}</div></div>
+        <div><div class="kv-label">Email</div><div class="kv-val">${E.escapeHtml(a.email)}</div><div class="mt-1">${a.email_verified_on_submit ? '<span class="badge badge-green">Email Verified</span>' : '<span class="badge badge-amber">Email Unverified at Submit</span>'}</div></div>
         <div><div class="kv-label">Mobile</div><div class="kv-val">${E.escapeHtml(a.mobile)}</div></div>
         <div><div class="kv-label">Occupation / Org</div><div class="kv-val">${E.escapeHtml(a.occupation)}${a.organisation ? ' • ' + E.escapeHtml(a.organisation) : ''}</div></div>
         <div><div class="kv-label">Proposed</div><div class="kv-val">${E.formatINR(a.proposed_amount_inr)} (${E.escapeHtml(a.category)})</div></div>

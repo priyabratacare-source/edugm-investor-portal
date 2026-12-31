@@ -321,24 +321,20 @@
         justVerifiedOrSignedIn = true;
       }
 
-      debugStep = 'check-email-verified';
-      await authUser.reload();
-      authUser = E.ctx.auth.currentUser || authUser;
-      E.ctx.user = authUser;
-
-      const tokenRes = await authUser.getIdTokenResult(true);
-      tokenEmailVerified = Boolean(tokenRes && tokenRes.claims && tokenRes.claims.email_verified === true);
-
-      if (!authUser.emailVerified || !tokenEmailVerified) {
-        if (justVerifiedOrSignedIn && !authUser.emailVerified) {
-          try { await authUser.sendEmailVerification(); } catch (_) {}
-        }
-        errBox.textContent = `Verification email pending for ${email} (email_verified=${tokenEmailVerified}). Click the verification link in your inbox, wait 2–3 seconds, then press "Submit Application" again.`;
-        errBox.classList.remove('hidden');
-        submitBtn.disabled = false;
-        submitBtn.textContent = 'I Verified My Email — Submit Application';
-        isSubmittingApplication = false;
-        return;
+      debugStep = 'check-email-status';
+      try {
+        await authUser.reload();
+        authUser = E.ctx.auth.currentUser || authUser;
+        E.ctx.user = authUser;
+      } catch (_) {}
+      try {
+        const tokenRes = await authUser.getIdTokenResult(true);
+        tokenEmailVerified = Boolean(tokenRes && tokenRes.claims && tokenRes.claims.email_verified === true);
+      } catch (_) {
+        tokenEmailVerified = Boolean(authUser.emailVerified);
+      }
+      if (!authUser.emailVerified && justVerifiedOrSignedIn) {
+        try { await authUser.sendEmailVerification(); } catch (_) {}
       }
 
       if (activeInviteData && String(activeInviteData.email || '').trim().toLowerCase() !== email) {
@@ -348,7 +344,7 @@
         throw new Error(`You are signed in as ${authUser.email}, which does not match ${email}. Sign out and try again.`);
       }
 
-      // Force Firestore WebChannel to drop any stale unverified JWT cached from before email verification.
+      // Ensure Firestore uses the latest Auth token immediately after signup/signin.
       debugStep = 'refresh-firestore-token';
       try {
         await E.ctx.db.disableNetwork();
@@ -415,6 +411,7 @@
         document_name: docName.slice(0, 255),
         terms_accepted: $('app-terms').checked,
         status: 'Application Submitted',
+        email_verified_on_submit: Boolean(authUser.emailVerified),
         payment_verified: false,
         assigned_equity_pct: 0,
         created_at: firebase.firestore.FieldValue.serverTimestamp(),

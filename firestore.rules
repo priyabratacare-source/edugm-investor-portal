@@ -55,6 +55,12 @@ service cloud.firestore {
         request.auth.token.get('email_verified', false) == true;
     }
 
+    function hasAuthEmail() {
+      return isAuthenticated() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string;
+    }
+
     function userDocPath(uid) {
       return /databases/$(database)/documents/users/$(uid);
     }
@@ -402,7 +408,7 @@ service cloud.firestore {
         data.can_withdraw == false &&
         data.can_vote == false &&
         data.can_create_proposals == false &&
-        isEmailVerified() &&
+        hasAuthEmail() &&
         data.email.lower() == request.auth.token.email.lower();
     }
 
@@ -471,7 +477,7 @@ service cloud.firestore {
           'approved_amount_inr', 'approved_category', 'assigned_equity_pct',
           'payment_ref', 'payment_method', 'payment_date', 'payment_verified',
           'agreement_id', 'verified_by', 'verified_at', 'activated_at',
-          'created_at', 'updated_at'
+          'email_verified_on_submit', 'created_at', 'updated_at'
         ]) &&
         isValidOptionalString(data, 'invite_token', 0, 128) &&
         validStringLength(data.applicant_uid, 1, 128) &&
@@ -508,6 +514,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'verified_by', 0, 128) &&
         isValidOptionalTimestamp(data, 'verified_at') &&
         isValidOptionalTimestamp(data, 'activated_at') &&
+        isValidOptionalBool(data, 'email_verified_on_submit') &&
         isValidOptionalTimestamp(data, 'created_at') &&
         isValidOptionalTimestamp(data, 'updated_at');
     }
@@ -1139,7 +1146,7 @@ service cloud.firestore {
         (
           isPortalOwner() ||
           (
-            isEmailVerified() &&
+            hasAuthEmail() &&
             request.auth.token.email.lower() == resource.data.email.lower() &&
             resource.data.status == 'Invitation Sent' &&
             request.resource.data.status == 'Application Submitted' &&
@@ -1181,7 +1188,7 @@ service cloud.firestore {
     match /applications/{appId} {
       allow read: if isPortalOwner() || (isAuthenticated() && resource.data.applicant_uid == request.auth.uid);
 
-      allow create: if isEmailVerified() &&
+      allow create: if hasAuthEmail() &&
         isValidApplication(request.resource.data) &&
         request.resource.data.applicant_uid == request.auth.uid &&
         request.resource.data.status == 'Application Submitted' &&
@@ -1719,7 +1726,7 @@ service cloud.firestore {
         )
       );
 
-      allow create: if isEmailVerified() &&
+      allow create: if hasAuthEmail() &&
         isAccountActive() &&
         isValidAuditLog(request.resource.data) &&
         request.resource.data.actor_uid == request.auth.uid &&

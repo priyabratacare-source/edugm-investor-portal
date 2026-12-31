@@ -529,10 +529,20 @@
     }
 
     const app = apps.sort((a, b) => E.toTimestampMs(b.created_at) - E.toTimestampMs(a.created_at))[0];
+    const isEmailVerified = Boolean(E.ctx.user && E.ctx.user.emailVerified);
     body.innerHTML = `
       <div class="alert alert-blue mb-2">
         Your account currently has <strong>Applicant</strong> status only. Full Investor Dashboard access unlocks strictly after payment verification and explicit Owner confirmation.
       </div>
+      ${!isEmailVerified ? `
+        <div class="alert alert-amber mb-2 flex items-center justify-between flex-wrap gap-2">
+          <span>Your email (<strong>${E.escapeHtml(E.ctx.user.email || '')}</strong>) is pending verification. Your application is still received and waiting for Owner review.</span>
+          <div class="flex gap-1">
+            <button type="button" id="as-resend-verify" class="btn btn-secondary btn-sm">Send Verification Email</button>
+            <button type="button" id="as-refresh-verify" class="btn btn-soft btn-sm">Refresh Status</button>
+          </div>
+        </div>
+      ` : `<div class="alert alert-green mb-2">Firebase email verified: <strong>${E.escapeHtml(E.ctx.user.email || '')}</strong></div>`}
       <div class="card mb-2">
         <div class="flex items-center justify-between flex-wrap gap-2">
           <h3>Application Status: ${E.statusBadge(app.status)}</h3>
@@ -556,6 +566,27 @@
         ${app.status === 'Rejected' && app.owner_notes ? `<div class="alert alert-red mt-3"><strong>Decision Note:</strong> ${E.escapeHtml(app.owner_notes)}</div>` : ''}
       </div>
     `;
+
+    const resendVerifyBtn = document.getElementById('as-resend-verify');
+    if (resendVerifyBtn) {
+      resendVerifyBtn.onclick = async () => {
+        try {
+          await E.ctx.user.sendEmailVerification();
+          E.showToast('Verification email sent to ' + E.ctx.user.email, 'success');
+        } catch (err) { E.showToast(E.getFriendlyAuthError(err), 'error'); }
+      };
+    }
+    const refreshVerifyBtn = document.getElementById('as-refresh-verify');
+    if (refreshVerifyBtn) {
+      refreshVerifyBtn.onclick = async () => {
+        try {
+          await E.ctx.user.reload();
+          E.ctx.user = E.ctx.auth.currentUser || E.ctx.user;
+          await E.ctx.user.getIdToken(true);
+          await renderApplicantStatus(body);
+        } catch (err) { E.showToast(err.message, 'error'); }
+      };
+    }
 
     const resubForm = document.getElementById('app-resubmit-form');
     if (resubForm) {
