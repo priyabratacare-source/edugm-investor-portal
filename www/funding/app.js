@@ -502,9 +502,150 @@
       return;
     }
 
+    const bootstrapOwnerEmail = String((cfg.governance && cfg.governance.initialOwnerEmail) || '').trim().toLowerCase();
+
+    async function tryBootstrapInitialOwner(authUser) {
+      const db = E.ctx.db;
+      const nowTs = firebase.firestore.FieldValue.serverTimestamp();
+      const batch = db.batch();
+      batch.set(db.collection('users').doc(authUser.uid), {
+        uid: authUser.uid,
+        email: authUser.email.toLowerCase(),
+        full_name: 'EduGM Owner',
+        display_name: 'EduGM Owner',
+        role: 'owner',
+        account_status: 'active',
+        share_percentage: 60,
+        verified_investment_inr: 0,
+        can_invest: true,
+        can_withdraw: true,
+        can_vote: true,
+        can_create_proposals: true,
+        created_at: nowTs,
+        updated_at: nowTs
+      });
+      batch.set(db.collection('shareholders_public').doc(authUser.uid), {
+        uid: authUser.uid,
+        display_name: 'EduGM Owner',
+        role: 'owner',
+        share_percentage: 60,
+        account_status: 'active',
+        eligible_owner_candidate: true,
+        updated_at: nowTs
+      });
+      batch.set(db.collection('portal_settings').doc('governance'), {
+        owner_bootstrapped: true,
+        owner_default_share_pct: 60,
+        investor_pool_max_pct: 40,
+        proposal_support_min_pct: 30,
+        removal_support_min_pct: 30,
+        owner_candidate_min_share_pct: 25,
+        majority_threshold_pct: 50,
+        equity_funding_target_inr: Number((cfg.governance && cfg.governance.equityFundingTargetInr) || 1000000),
+        investments_frozen: false,
+        withdrawals_frozen: false,
+        owner_share_initial_locked: false,
+        updated_at: nowTs
+      });
+      await batch.commit();
+    }
+
+    function renderOwnerBootstrapHelper(authUser, reasonMsg, needsEmailVerify) {
+      showOnly(portalView);
+      pageTitle.textContent = 'Owner Setup Required';
+      pageSubtitle.textContent = 'Initial one-time setup for ' + authUser.email;
+      sidebarNav.innerHTML = '';
+      $('user-badge-name').textContent = authUser.email;
+      $('user-badge-role').textContent = 'INITIAL OWNER';
+      $('user-badge-share').textContent = '60%';
+      const userJson = JSON.stringify({
+        uid: authUser.uid,
+        email: authUser.email.toLowerCase(),
+        full_name: 'EduGM Owner',
+        display_name: 'EduGM Owner',
+        role: 'owner',
+        account_status: 'active',
+        share_percentage: 60,
+        verified_investment_inr: 0,
+        can_invest: true,
+        can_withdraw: true,
+        can_vote: true,
+        can_create_proposals: true
+      }, null, 2);
+      const pubJson = JSON.stringify({
+        uid: authUser.uid,
+        display_name: 'EduGM Owner',
+        role: 'owner',
+        share_percentage: 60,
+        account_status: 'active',
+        eligible_owner_candidate: true
+      }, null, 2);
+      pageBody.innerHTML = `
+        <div class="alert alert-amber mb-2"><div><strong>One-time Owner activation pending:</strong> ${E.escapeHtml(reasonMsg)}</div></div>
+        <div class="card mb-2">
+          <h3>Option 1: Automatic Activation (After Email Verification &amp; Rules Deploy)</h3>
+          <p class="text-sm text-muted mt-1">Once <span class="mono">firestore.rules</span> are deployed and <strong>${E.escapeHtml(authUser.email)}</strong> is verified, click below to initialize the Owner profile (60% default share).</p>
+          <div class="flex flex-wrap gap-2 mt-2">
+            ${needsEmailVerify ? `<button id="ob-resend-btn" class="btn btn-secondary">Send Verification Email</button>` : ''}
+            <button id="ob-retry-btn" class="btn btn-primary">Activate Owner Account (60%)</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Option 2: Set Directly in Firebase Console</h3>
+          <p class="text-sm text-muted mt-1">Your Firebase Auth UID is: <span class="mono font-semibold">${E.escapeHtml(authUser.uid)}</span></p>
+          <div class="form-group mt-2"><label>Document path: <span class="mono">users/${E.escapeHtml(authUser.uid)}</span></label><textarea class="form-control mono" rows="10" readonly onclick="this.select()">${E.escapeHtml(userJson)}</textarea></div>
+          <div class="form-group mt-2"><label>Document path: <span class="mono">shareholders_public/${E.escapeHtml(authUser.uid)}</span></label><textarea class="form-control mono" rows="7" readonly onclick="this.select()">${E.escapeHtml(pubJson)}</textarea></div>
+        </div>
+      `;
+      const resendBtn = document.getElementById('ob-resend-btn');
+      if (resendBtn) {
+        resendBtn.onclick = async () => {
+          try {
+            await authUser.sendEmailVerification();
+            E.showToast('Verification email sent to ' + authUser.email, 'success');
+          } catch (err) { E.showToast(E.getFriendlyAuthError(err), 'error'); }
+        };
+      }
+      document.getElementById('ob-retry-btn').onclick = async () => {
+        try {
+          await authUser.reload();
+          const refreshed = E.ctx.auth.currentUser;
+          await refreshed.getIdToken(true);
+          if (!refreshed.emailVerified) {
+            E.showToast('Please verify ' + refreshed.email + ' via the link in your inbox first.', 'error');
+            return;
+          }
+          await tryBootstrapInitialOwner(refreshed);
+          E.showToast('Owner account initialized!', 'success');
+          window.location.reload();
+        } catch (err) {
+          E.showToast(err.message || 'Could not initialize Owner automatically yet.', 'error');
+        }
+      };
+    }
+
     try {
       const userDoc = await E.ctx.db.collection('users').doc(user.uid).get();
-      E.ctx.profile = userDoc.exists ? { uid: user.uid, ...userDoc.data() } : { uid: user.uid, email: user.email, role: 'applicant', account_status: 'pending', share_percentage: 0 };
+      if (!userDoc.exists && bootstrapOwnerEmail && String(user.email || '').toLowerCase() === bootstrapOwnerEmail) {
+        if (!user.emailVerified) {
+          try { await user.reload(); } catch (_) {}
+          const refreshed = E.ctx.auth.currentUser || user;
+          if (!refreshed.emailVerified) {
+            renderOwnerBootstrapHelper(refreshed, 'Please verify your email address (admin@codebihin.in) to complete automatic one-time Owner activation, or add the Firestore doc below.', true);
+            return;
+          }
+        }
+        try {
+          await user.getIdToken(true);
+          await tryBootstrapInitialOwner(user);
+        } catch (bootErr) {
+          renderOwnerBootstrapHelper(user, bootErr.message || 'Could not write initial Owner document automatically. Deploy firestore.rules or add the documents below.', false);
+          return;
+        }
+      }
+
+      const freshUserDoc = userDoc.exists ? userDoc : await E.ctx.db.collection('users').doc(user.uid).get();
+      E.ctx.profile = freshUserDoc.exists ? { uid: user.uid, ...freshUserDoc.data() } : { uid: user.uid, email: user.email, role: 'applicant', account_status: 'pending', share_percentage: 0 };
       if (['owner', 'board_member', 'investor'].includes(E.ctx.profile.role)) {
         await E.loadPortalSettings();
       } else {

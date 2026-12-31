@@ -28,6 +28,7 @@ window.EDUGM_CONFIG = {
   // Default Governance & Shareholding Rules
   // These defaults are used until Owner saves custom settings in portal_settings/governance.
   governance: {
+    initialOwnerEmail: "admin@codebihin.in",
     ownerDefaultSharePct: 60,
     investorPoolMaxPct: 40,
     proposalSupportMinPct: 30,

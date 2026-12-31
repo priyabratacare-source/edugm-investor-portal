@@ -107,13 +107,21 @@ service cloud.firestore {
         data.get('account_status', 'active') != 'removed';
     }
 
+    function isInitialOwnerBootstrap() {
+      return isAuthenticated() &&
+        isEmailVerified() &&
+        request.auth.token.email.lower() == 'admin@codebihin.in';
+    }
+
     function isPortalOwner() {
       let data = getUserData();
-      return isAuthenticated() &&
-        data != null &&
-        data.get('role', '') == 'owner' &&
-        data.get('account_status', 'active') != 'suspended' &&
-        data.get('account_status', 'active') != 'removed';
+      return isAuthenticated() && (
+        data != null
+          ? (data.get('role', '') == 'owner' &&
+             data.get('account_status', 'active') != 'suspended' &&
+             data.get('account_status', 'active') != 'removed')
+          : (isInitialOwnerBootstrap() && getGovSetting('owner_bootstrapped', false) != true)
+      );
     }
 
     function isActiveShareholder() {
@@ -862,8 +870,36 @@ service cloud.firestore {
         data.created_at == request.time;
     }
 
+    function isValidBootstrapOwnerUser(data, uid) {
+      return isValidUser(data, uid) &&
+        data.keys().hasAll([
+          'uid', 'email', 'role', 'account_status', 'share_percentage',
+          'verified_investment_inr', 'can_invest', 'can_withdraw',
+          'can_vote', 'can_create_proposals', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'display_name', 'full_name', 'role', 'account_status',
+          'share_percentage', 'verified_investment_inr',
+          'can_invest', 'can_withdraw', 'can_vote', 'can_create_proposals',
+          'eligible_owner_candidate', 'created_at', 'updated_at'
+        ]) &&
+        data.uid == request.auth.uid &&
+        data.email.lower() == 'admin@codebihin.in' &&
+        data.role == 'owner' &&
+        data.account_status == 'active' &&
+        data.share_percentage == 60 &&
+        data.verified_investment_inr == 0 &&
+        data.can_invest == true &&
+        data.can_withdraw == true &&
+        data.can_vote == true &&
+        data.can_create_proposals == true &&
+        data.created_at == request.time &&
+        data.updated_at == request.time;
+    }
+
     function isValidPortalSettings(data) {
       return data.keys().hasOnly([
+          'owner_bootstrapped',
           'owner_share_initial_locked', 'owner_share_locked_at', 'owner_share_locked_by',
           'initial_owner_share_pct', 'owner_default_share_pct', 'owner_share_pct', 'investor_pool_max_pct',
           'equity_funding_target_inr', 'proposal_support_min_pct',
@@ -875,6 +911,7 @@ service cloud.firestore {
           'investments_frozen', 'withdrawals_frozen', 'maintenance_mode',
           'terms_version', 'terms_text', 'updated_by', 'created_at', 'updated_at'
         ]) &&
+        isValidOptionalBool(data, 'owner_bootstrapped') &&
         isValidOptionalBool(data, 'owner_share_initial_locked') &&
         isValidOptionalTimestamp(data, 'owner_share_locked_at') &&
         isValidOptionalString(data, 'owner_share_locked_by', 1, 128) &&
@@ -921,10 +958,18 @@ service cloud.firestore {
       allow list: if isPortalOwner();
 
       allow create: if (
-        (isPortalOwner() &&
+        (hasUserDoc() &&
+          isPortalOwner() &&
           isValidUser(request.resource.data, uid) &&
           request.resource.data.role in ['board_member', 'investor', 'applicant', 'suspended'] &&
           request.resource.data.get('share_percentage', 0) <= getGovSetting('investor_pool_max_pct', 40)) ||
+        (isOwner(uid) &&
+          isInitialOwnerBootstrap() &&
+          !exists(userDocPath(uid)) &&
+          (!exists(govSettingsPath()) || get(govSettingsPath()).data.get('owner_bootstrapped', false) != true) &&
+          existsAfter(govSettingsPath()) &&
+          getAfter(govSettingsPath()).data.get('owner_bootstrapped', false) == true &&
+          isValidBootstrapOwnerUser(request.resource.data, uid)) ||
         (isOwner(uid) &&
           isValidSelfRegisteredUser(request.resource.data, uid))
       );
@@ -991,12 +1036,26 @@ service cloud.firestore {
       allow read: if isActiveShareholder();
 
       allow create: if isValidPublicShareholder(request.resource.data, uid) && (
-        (isPortalOwner() &&
+        (hasUserDoc() &&
+          isPortalOwner() &&
           (
             (request.resource.data.role in ['board_member', 'investor', 'applicant', 'suspended'] &&
               request.resource.data.share_percentage <= getGovSetting('investor_pool_max_pct', 40)) ||
             (isOwner(uid) && request.resource.data.role == 'owner')
           )) ||
+        (isOwner(uid) &&
+          isInitialOwnerBootstrap() &&
+          !exists(userDocPath(uid)) &&
+          (!exists(govSettingsPath()) || get(govSettingsPath()).data.get('owner_bootstrapped', false) != true) &&
+          existsAfter(userDocPath(uid)) &&
+          getAfter(userDocPath(uid)).data.get('role', '') == 'owner' &&
+          existsAfter(govSettingsPath()) &&
+          getAfter(govSettingsPath()).data.get('owner_bootstrapped', false) == true &&
+          request.resource.data.role == 'owner' &&
+          request.resource.data.share_percentage == 60 &&
+          request.resource.data.account_status == 'active' &&
+          request.resource.data.eligible_owner_candidate == true &&
+          request.resource.data.get('updated_at', null) == request.time) ||
         (isOwner(uid) &&
           isActiveShareholder() &&
           hasUserDoc() &&
@@ -1674,16 +1733,37 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // portal_settings/{docId}: Only 'governance'; one-way lock also locks owner_share_locked_at/by.
+    // portal_settings/{docId}: Only 'governance'; one-way owner_bootstrapped & owner_share_initial_locked.
     match /portal_settings/{docId} {
       allow read: if docId == 'governance' && isActiveShareholder();
 
-      allow create: if docId == 'governance' && isPortalOwner() && isValidPortalSettings(request.resource.data);
+      allow create: if docId == 'governance' && isValidPortalSettings(request.resource.data) && (
+        (hasUserDoc() &&
+          isPortalOwner() &&
+          request.resource.data.get('owner_bootstrapped', false) != true) ||
+        (isInitialOwnerBootstrap() &&
+          !hasUserDoc() &&
+          request.resource.data.get('owner_bootstrapped', false) == true &&
+          request.resource.data.get('owner_default_share_pct', -1) == 60 &&
+          request.resource.data.get('investor_pool_max_pct', -1) == 40 &&
+          request.resource.data.get('proposal_support_min_pct', -1) == 30 &&
+          request.resource.data.get('removal_support_min_pct', -1) == 30 &&
+          request.resource.data.get('owner_candidate_min_share_pct', -1) == 25 &&
+          request.resource.data.get('majority_threshold_pct', -1) == 50 &&
+          request.resource.data.get('owner_share_initial_locked', true) == false &&
+          existsAfter(userDocPath(request.auth.uid)) &&
+          getAfter(userDocPath(request.auth.uid)).data.get('role', '') == 'owner')
+      );
 
       allow update: if docId == 'governance' &&
+        hasUserDoc() &&
         isPortalOwner() &&
         isValidPortalSettings(request.resource.data) &&
         areImmutableFieldsUnchanged(['created_at']) &&
+        !(
+          resource.data.get('owner_bootstrapped', false) == true &&
+          request.resource.data.get('owner_bootstrapped', false) != true
+        ) &&
         (
           resource.data.get('owner_share_initial_locked', false) != true ||
           (
