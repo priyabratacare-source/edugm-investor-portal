@@ -490,7 +490,7 @@
             <div>
               <div class="kv-label">Documentary Proof</div>
               <div class="text-sm mt-1">${E.escapeHtml(r.proof_description)}</div>
-              ${proofUrl ? `<a href="${E.escapeHtml(proofUrl)}" target="_blank" rel="noopener" class="btn btn-soft btn-sm mt-1">View Proof File ↗</a>` : ''}
+              ${proofUrl ? `<button type="button" class="btn btn-soft btn-sm mt-1" onclick="EduGM.openSignedDocument('${E.escapeHtml(proofUrl)}')">View Proof File ↗</button>` : ''}
             </div>
           </div>
           ${r.status === 'gathering_support' ? `

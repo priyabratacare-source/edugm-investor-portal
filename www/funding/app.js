@@ -212,9 +212,13 @@
     const form = $('investor-application-form');
     const accSec = $('app-account-section');
 
+    const backBtn = $('invalid-back-btn');
+    backBtn.textContent = 'Back to Sign In';
+    backBtn.onclick = () => { inviteToken = null; showOnly(authView); };
     invalidPanel.classList.add('hidden');
     form.classList.add('hidden');
     $('application-success-panel').classList.add('hidden');
+    $('app-email').readOnly = false;
 
     if (!firebaseReady) {
       badge.textContent = 'Offline';
@@ -239,8 +243,19 @@
         return;
       }
       activeInviteData = inv;
+      const invitedEmail = String(inv.email || '').trim().toLowerCase();
+      if (E.ctx.user && String(E.ctx.user.email || '').trim().toLowerCase() !== invitedEmail) {
+        badge.textContent = 'Wrong Account Signed In';
+        badge.className = 'badge badge-amber';
+        invalidPanel.classList.remove('hidden');
+        $('invite-invalid-msg').innerHTML = `You are currently signed in as <strong>${E.escapeHtml(E.ctx.user.email)}</strong>, which does not match this invitation (<strong>${E.escapeHtml(invitedEmail)}</strong>). Please sign out first so the invited investor can apply with their own account.`;
+        backBtn.textContent = `Sign Out & Apply as ${invitedEmail}`;
+        backBtn.onclick = async () => { await E.ctx.auth.signOut(); };
+        return;
+      }
       badge.textContent = 'Invitation Verified'; badge.className = 'badge badge-green';
-      $('app-email').value = inv.email || '';
+      $('app-email').value = invitedEmail;
+      $('app-email').readOnly = true;
       $('app-full-name').value = inv.invited_name || '';
       if (E.ctx.user) {
         accSec.classList.add('hidden');
@@ -298,6 +313,12 @@
       }
 
       try { await authUser.getIdToken(true); } catch (_) {}
+      if (activeInviteData && String(activeInviteData.email || '').trim().toLowerCase() !== email) {
+        throw new Error(`This invitation is locked to ${activeInviteData.email}.`);
+      }
+      if (authUser && String(authUser.email || '').trim().toLowerCase() !== email) {
+        throw new Error(`You are signed in as ${authUser.email}, which does not match ${email}. Sign out and try again.`);
+      }
       const uid = authUser.uid;
       const existingUserDoc = await E.ctx.db.collection('users').doc(uid).get();
       if (!existingUserDoc.exists) {
@@ -363,7 +384,10 @@
       isSubmittingApplication = false;
     } catch (err) {
       isSubmittingApplication = false;
-      errBox.textContent = E.getFriendlyAuthError(err);
+      const baseMsg = E.getFriendlyAuthError(err);
+      errBox.textContent = (err && err.code === 'permission-denied')
+        ? `Permission denied while submitting. Confirm: (1) you are signed in with the exact invited email (${activeInviteData?.email || ''}), (2) that email is verified via the inbox link, and (3) the invitation is still "Invitation Sent".`
+        : baseMsg;
       errBox.classList.remove('hidden');
       submitBtn.disabled = false;
       submitBtn.textContent = 'Submit Application';

@@ -12,6 +12,16 @@ window.EDUGM_CONFIG = {
     appId: "1:359466843038:web:ca3c5eee358ca5196f348f"
   },
 
+  // Private Document Storage (Supabase project: maity-bhandar)
+  // Files are stored in a private bucket ('edugm-documents') and authorized per Firebase ID token
+  // via the edugm-storage Edge Function. Never place service_role keys in frontend code.
+  supabaseStorage: {
+    enabled: true,
+    projectUrl: "https://lkmyvhlgquaqdhwtoqlo.supabase.co",
+    functionUrl: "https://lkmyvhlgquaqdhwtoqlo.supabase.co/functions/v1/edugm-storage",
+    bucket: "edugm-documents"
+  },
+
   // CodeBihin Intra Fast Sign API Configuration
   // Set enabled: true and point apiBaseUrl to your live official Intra Fast Sign server.
   // Optional: configure authMode ('bearer-id-token' sends the signed-in user's Firebase ID token).

@@ -457,15 +457,82 @@
       throw new Error(`File exceeds maximum allowed size (${maxMb} MB).`);
     }
     const allowed = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
-    if (file.type && !allowed.includes(file.type)) {
+    const mime = file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream');
+    if (!allowed.includes(mime)) {
       throw new Error('Only PDF, PNG, JPG, and WebP files are allowed.');
     }
-    if (!ctx.storage) throw new Error('Firebase Storage is not initialized.');
+
+    const supaCfg = (ctx.config && ctx.config.supabaseStorage) || {};
+    if (supaCfg.enabled && supaCfg.functionUrl) {
+      if (!ctx.user || typeof ctx.user.getIdToken !== 'function') {
+        throw new Error('Please sign in before uploading documents.');
+      }
+      const token = await ctx.user.getIdToken();
+      const form = new FormData();
+      form.append('folder', storagePath);
+      form.append('file', file, file.name);
+      const res = await fetch(supaCfg.functionUrl, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.fileUrl) {
+        throw new Error(data.error || `Supabase Storage upload failed (HTTP ${res.status}).`);
+      }
+      return { url: data.fileUrl, signedUrl: data.signedUrl, path: data.path, name: file.name };
+    }
+
+    if (!ctx.storage) throw new Error('Storage is not configured.');
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const ref = ctx.storage.ref(`${storagePath}/${Date.now()}_${safeName}`);
-    await ref.put(file, { contentType: file.type || 'application/octet-stream' });
+    await ref.put(file, { contentType: mime });
     const url = await ref.getDownloadURL();
     return { url, name: file.name };
+  }
+
+  function extractSupabaseStoragePath(rawUrl) {
+    const cleaned = safeUrl(rawUrl);
+    if (!cleaned) return '';
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.pathname.includes('/functions/v1/edugm-storage')) {
+        return parsed.searchParams.get('path') || '';
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  async function resolveDocumentUrl(rawUrl) {
+    const cleaned = safeUrl(rawUrl);
+    if (!cleaned) return '';
+    const storagePath = extractSupabaseStoragePath(cleaned);
+    if (!storagePath) return cleaned;
+    const supaCfg = (ctx.config && ctx.config.supabaseStorage) || {};
+    if (!supaCfg.functionUrl || !ctx.user) return cleaned;
+    const token = await ctx.user.getIdToken();
+    const res = await fetch(supaCfg.functionUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ path: storagePath })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.signedUrl) {
+      throw new Error(data.error || 'Could not generate secure document URL.');
+    }
+    return data.signedUrl;
+  }
+
+  async function openSignedDocument(rawUrl) {
+    try {
+      const target = await resolveDocumentUrl(rawUrl);
+      if (target) window.open(target, '_blank', 'noopener');
+    } catch (err) {
+      showToast(err.message || 'Unable to open document.', 'error');
+    }
   }
 
   async function callIntraFastSign(pathTemplate, method, bodyObj) {
@@ -550,8 +617,9 @@
   }
 
   function openDocumentPreviewModal(agr) {
-    const url = safeUrl(agr.signed_file_url || agr.file_url);
+    const rawPreview = safeUrl(agr.signed_file_url || agr.file_url);
     const origUrl = safeUrl(agr.file_url);
+    const signedRaw = safeUrl(agr.signed_file_url);
     const ev = agr.verification_evidence;
     const evHtml = ev
       ? `<div class="alert alert-green mt-2"><div><strong>Verification Evidence:</strong><br><span class="mono">${escapeHtml(typeof ev === 'string' ? ev : JSON.stringify(ev))}</span></div></div>`
@@ -560,16 +628,32 @@
       <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
         <div class="flex items-center gap-1">${statusBadge(agr.fast_sign_status || 'pending')}<span class="badge badge-gray">${escapeHtml(agr.category || 'General')}</span></div>
         <div class="flex gap-1">
-          ${origUrl ? `<a href="${escapeHtml(origUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Open Original ↗</a>` : ''}
-          ${safeUrl(agr.signed_file_url) ? `<a href="${escapeHtml(safeUrl(agr.signed_file_url))}" target="_blank" rel="noopener" class="btn btn-success btn-sm">Signed Copy ↗</a>` : ''}
+          ${origUrl ? `<button type="button" id="doc-open-orig" class="btn btn-secondary btn-sm">Open Original ↗</button>` : ''}
+          ${signedRaw ? `<button type="button" id="doc-open-signed" class="btn btn-success btn-sm">Signed Copy ↗</button>` : ''}
         </div>
       </div>
       ${agr.description ? `<p class="text-sm text-muted mb-2">${escapeHtml(agr.description)}</p>` : ''}
-      ${url ? `<iframe src="${escapeHtml(url)}" class="doc-preview-frame" title="Document preview"></iframe>` : ''}
+      ${rawPreview ? `<div id="doc-preview-wrap"><div class="card" style="text-align:center;"><div class="spinner"></div><p class="text-xs text-muted mt-1">Loading secure document…</p></div></div>` : ''}
       ${agr.document_text ? `<div class="mt-2"><div class="kv-label mb-1">Agreement Summary / Key Clauses</div><div class="doc-text-box">${escapeHtml(agr.document_text)}</div></div>` : ''}
       ${agr.rejection_reason ? `<div class="alert alert-red mt-2"><strong>Decline Reason:</strong> ${escapeHtml(agr.rejection_reason)}</div>` : ''}
       ${evHtml}
     `, 'wide');
+
+    const origBtn = document.getElementById('doc-open-orig');
+    if (origBtn) origBtn.onclick = () => openSignedDocument(origUrl);
+    const signedBtn = document.getElementById('doc-open-signed');
+    if (signedBtn) signedBtn.onclick = () => openSignedDocument(signedRaw);
+
+    const wrap = document.getElementById('doc-preview-wrap');
+    if (wrap && rawPreview) {
+      resolveDocumentUrl(rawPreview)
+        .then(resolved => {
+          if (wrap) wrap.innerHTML = `<iframe src="${escapeHtml(resolved)}" class="doc-preview-frame" title="Document preview"></iframe>`;
+        })
+        .catch(err => {
+          if (wrap) wrap.innerHTML = `<div class="alert alert-red text-sm">Could not load preview: ${escapeHtml(err.message)}</div>`;
+        });
+    }
   }
 
   const EduGM = {
@@ -602,6 +686,8 @@
     renderAlert,
     logAudit,
     uploadFile,
+    resolveDocumentUrl,
+    openSignedDocument,
     callIntraFastSign,
     startCountdowns,
     loadPortalSettings,

@@ -292,7 +292,7 @@
         <div><div class="kv-label">Address</div><div class="text-sm">${E.escapeHtml(a.address)}</div></div>
         <div><div class="kv-label">Source of Funds</div><div class="text-sm">${E.escapeHtml(a.source_of_funds)}</div></div>
         <div><div class="kv-label">Purpose</div><div class="text-sm">${E.escapeHtml(a.purpose)}</div></div>
-        <div><div class="kv-label">KYC Document</div><div>${docUrl ? `<a href="${E.escapeHtml(docUrl)}" target="_blank" rel="noopener" class="btn btn-soft btn-sm mt-1">View Document ↗</a>` : '<span class="text-xs text-muted">None uploaded</span>'}</div></div>
+        <div><div class="kv-label">KYC Document</div><div>${docUrl ? `<button type="button" class="btn btn-soft btn-sm mt-1" onclick="EduGM.openSignedDocument('${E.escapeHtml(docUrl)}')">View Document ↗</button>` : '<span class="text-xs text-muted">None uploaded</span>'}</div></div>
       </div>
       ${a.applicant_response ? `<div class="alert alert-blue mb-2 text-sm"><strong>Applicant Follow-Up Response:</strong> ${E.escapeHtml(a.applicant_response)}</div>` : ''}
 
